@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pokeemerald 2P Mod - Opponent POV</title>
+    <link rel="stylesheet" href="style.css?v=2">
+</head>
+<body>
+    <div id="app">
+        <!-- Top Status Bar -->
+        <header class="header">
+            <div class="logo">
+                <span class="p2-badge">P2</span>
+                <span class="title">PLAYER 2 OPPONENT POV</span>
+            </div>
+            <div id="connection-status" class="status-indicator disconnected">
+                <span class="dot"></span>
+                <span id="status-text">DISCONNECTED</span>
+            </div>
+        </header>
+
+        <!-- Waiting Banner -->
+        <div id="turn-banner" class="banner waiting">
+            <span id="banner-text">WAITING FOR GAME TO START BATTLE...</span>
+        </div>
+
+        <!-- Main Battle Screen -->
+        <main class="battle-container">
+
+            <!-- Player 1 (Top Field - Hero / Opponent from P2 view) -->
+            <div class="field-row p1-field">
+                <div class="hud-box p1-hud">
+                    <div class="mon-header">
+                        <span id="p1-mon-name" class="mon-name">Torchic</span>
+                        <span id="p1-status" class="status-badge"></span>
+                    </div>
+                    <div class="hp-bar-container">
+                        <div id="p1-hp-bar" class="hp-bar-fill" style="width: 100%;"></div>
+                    </div>
+                    <div class="hp-text">
+                        <span id="p1-hp-text">22/22</span>
+                    </div>
+                </div>
+                <div class="sprite-box p1-sprite-box">
+                    <img id="p1-sprite" src="https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/255.png" alt="P1 Mon" class="mon-sprite">
+                </div>
+            </div>
+
+            <!-- Player 2 (Bottom Field - Active P2 Pokémon) -->
+            <div class="field-row p2-field">
+                <div class="sprite-box p2-sprite-box">
+                    <img id="p2-sprite" src="https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/back/252.png" alt="P2 Mon" class="mon-sprite">
+                </div>
+                <div class="hud-box p2-hud">
+                    <div class="mon-header">
+                        <span id="p2-mon-name" class="mon-name">Treecko</span>
+                        <span id="p2-status" class="status-badge"></span>
+                    </div>
+                    <div class="hp-bar-container">
+                        <div id="p2-hp-bar" class="hp-bar-fill" style="width: 100%;"></div>
+                    </div>
+                    <div class="hp-text">
+                        <span id="p2-hp-text">20/20</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Control Action Panel -->
+            <div id="controls-section" class="controls-section disabled">
+                <div class="controls-header">
+                    <span>SELECT P2 ACTION:</span>
+                    <button id="toggle-party-btn" class="party-btn">SWITCH POKÉMON</button>
+                </div>
+
+                <!-- Move Grid -->
+                <div id="move-grid" class="move-grid">
+                    <button class="move-btn" data-slot="0">
+                        <span class="move-name">---</span>
+                        <span class="move-info">PP -/-</span>
+                    </button>
+                    <button class="move-btn" data-slot="1">
+                        <span class="move-name">---</span>
+                        <span class="move-info">PP -/-</span>
+                    </button>
+                    <button class="move-btn" data-slot="2">
+                        <span class="move-name">---</span>
+                        <span class="move-info">PP -/-</span>
+                    </button>
+                    <button class="move-btn" data-slot="3">
+                        <span class="move-name">---</span>
+                        <span class="move-info">PP -/-</span>
+                    </button>
+                </div>
+
+                <!-- Party Tray: remaining Pokemon counts for both sides -->
+                <div class="party-tray">
+                    <div class="party-tray-item">
+                        <span class="tray-label">OPPONENT (P1)</span>
+                        <span id="p1-balls" class="ball-row"></span>
+                    </div>
+                    <div class="party-tray-item">
+                        <span class="tray-label">YOU (P2)</span>
+                        <span id="p2-balls" class="ball-row"></span>
+                    </div>
+                </div>
+            </div>
+
+        </main>
+
+        <!-- Party Switch Overlay Modal -->
+        <div id="party-modal" class="modal hidden">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h2>SELECT P2 POKÉMON TO SWITCH IN</h2>
+                    <button id="close-party-btn" class="close-btn">&times;</button>
+                </div>
+                <div id="party-grid" class="party-grid">
+                    <!-- Party Slots (1-6) populated dynamically -->
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script src="app.js?v=3"></script>
+</body>
+</html>

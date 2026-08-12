@@ -1,0 +1,81 @@
+=============================================================================
+PATCH: src/battle_controller_opponent.c (Browser-Controlled P2 Bridge)
+=============================================================================
+
+HUNK 1 - Add Include:
++#include "p2_bridge.h"
+
+HUNK 2 - Add Prototypes:
++static void OpponentP2WaitForAction(void);
++static void OpponentP2WaitForMove(void);
+
+HUNK 3 - Replace OpponentHandleChooseAction:
+-static void OpponentHandleChooseAction(void)
+-{
+-    AI_TrySwitchOrUseItem();
+-    OpponentBufferExecCompleted();
+-}
++static void OpponentHandleChooseAction(void)
++{
++    if ((gBattleTypeFlags & BATTLE_TYPE_TRAINER) && gP2ModeEnabled)
++    {
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2WaitingForInput = 1;
++        gBattlerControllerFuncs[gActiveBattler] = OpponentP2WaitForAction;
++        return;
++    }
++    AI_TrySwitchOrUseItem();
++    OpponentBufferExecCompleted();
++}
++
++static void OpponentP2WaitForAction(void)
++{
++    if (gP2WaitingForInput)
++        return;
++
++    if (gP2ActionBuffer.actionType == 1) /* Switch */
++    {
++        if (gP2ActionBuffer.actionIndex < PARTY_SIZE)
++        {
++            *(gBattleStruct->AI_monToSwitchIntoId + gActiveBattler) = gP2ActionBuffer.actionIndex;
++            *(gBattleStruct->monToSwitchIntoId + gActiveBattler) = gP2ActionBuffer.actionIndex;
++            BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_SWITCH, 0);
++        }
++        else
++        {
++            AI_TrySwitchOrUseItem();
++        }
++    }
++    else /* Move or default */
++    {
++        BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_USE_MOVE, 0);
++    }
++    OpponentBufferExecCompleted();
++}
+
+HUNK 4 - Modify OpponentHandleChooseMove & Add OpponentP2WaitForMove:
++static void OpponentP2WaitForMove(void)
++{
++    u8 moveSlot;
++    struct ChooseMoveStruct *moveInfo;
++    u16 move;
++
++    if (gP2WaitingForInput)
++        return;
++
++    moveSlot = gP2ActionBuffer.actionIndex;
++    if (moveSlot >= MAX_MON_MOVES)
++        moveSlot = 0;
++
++    moveInfo = (struct ChooseMoveStruct *)(&gBattleBufferA[gActiveBattler][4]);
++    move = moveInfo->moves[moveSlot];
++
++    if (gBattleMoves[move].target & (MOVE_TARGET_USER_OR_SELECTED | MOVE_TARGET_USER))
++        gBattlerTarget = gActiveBattler;
++    else
++        gBattlerTarget = GetBattlerAtPosition(B_POSITION_PLAYER_LEFT);
++
++    BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_EXEC_SCRIPT, (moveSlot) | (gBattlerTarget << 8));
++    OpponentBufferExecCompleted();
++}
+=============================================================================
