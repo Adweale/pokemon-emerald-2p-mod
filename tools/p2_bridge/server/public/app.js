@@ -76,10 +76,12 @@ const p2HpBar = $('p2-hp-bar'), p2HpText = $('p2-hp-text'), p2Sprite = $('p2-spr
 const p2Level = $('p2-level');
 const p1Card = document.querySelector('.p1-card'), p2Card = document.querySelector('.p2-card');
 const p1bCard = document.querySelector('.p1-card2'), p2bCard = document.querySelector('.p2-card2');
+const p1bPlatform = document.querySelector('.p1-platform2'), p2bPlatform = document.querySelector('.p2-platform2');
 const p1bName = $('p1b-name'), p1bGender = $('p1b-gender'), p1bStatus = $('p1b-status');
 const p1bHpBar = $('p1b-hp-bar'), p1bLevel = $('p1b-level');
 const p2bName = $('p2b-name'), p2bGender = $('p2b-gender'), p2bStatus = $('p2b-status');
 const p2bHpBar = $('p2b-hp-bar'), p2bHpText = $('p2b-hp-text'), p2bLevel = $('p2b-level');
+const p1bSprite = $('p1b-sprite'), p2bSprite = $('p2b-sprite');
 const turnBanner = $('turn-banner');
 const controlsSection = $('controls-section');
 const moveGrid = $('move-grid');
@@ -983,38 +985,67 @@ function updateStatusBadge(el, statusStr) {
     el.className = 'status-badge status-' + s.toLowerCase();
 }
 
-// Second active mon cards (double battles). The mon1 blocks always describe
-// the WAITING battler (whose moves the grid shows), so the "2" blocks are the
-// partners on each side. Cards are hidden in singles.
+// Hard reset of all slot-2 elements (cards, bases, sprites). Called on a
+// new battle so nothing from a previous (double) battle can linger into
+// singles - no stale text, no stray bases/sprites.
+function resetSecondSlots() {
+    p1bCard.classList.add('hidden');
+    p2bCard.classList.add('hidden');
+    p1bPlatform.classList.add('hidden');
+    p2bPlatform.classList.add('hidden');
+    p1bName.textContent = '-';
+    p1bLevel.textContent = '-';
+    p1bGender.textContent = '';
+    p1bHpBar.style.width = '0%';
+    p1bSprite.removeAttribute('src');
+    p2bName.textContent = '-';
+    p2bLevel.textContent = '-';
+    p2bGender.textContent = '';
+    p2bHpBar.style.width = '0%';
+    p2bHpText.textContent = '-/-';
+    p2bSprite.removeAttribute('src');
+    p1Card.classList.remove('deciding');
+    p2Card.classList.remove('deciding');
+}
+
+// Second active mon cards and platforms (double battles). The mon1 blocks
+// always describe the WAITING battler (whose moves the grid shows), so the
+// "2" blocks are the partners on each side. Everything is hard-hidden and
+// cleared in singles (see .hidden rule + resetSecondSlots).
 function renderSecondCards(state) {
     const inDoubles = !!state.isDoubleBattle;
-    p1bCard.classList.toggle('hidden', !inDoubles || !state.p1MonSpecies2);
-    p2bCard.classList.toggle('hidden', !inDoubles || !state.p2MonSpecies2);
+    const p1Valid = !!(state.p1MonSpecies2 && state.p1MonSpecies2 > 0);
+    const p2Valid = !!(state.p2MonSpecies2 && state.p2MonSpecies2 > 0);
 
-    if (inDoubles) {
-        if (state.p1MonSpecies2) {
-            const p1Max = state.p1MonMaxHP2 > 0 ? state.p1MonMaxHP2 : 1;
-            const p1Cur = Math.min(state.p1MonCurrentHP2, p1Max);
-            const p1Pct = Math.max(0, Math.min(100, (p1Cur / p1Max) * 100));
-            p1bName.textContent = getSpeciesName(state.p1MonSpecies2, p1bName);
-            p1bLevel.textContent = state.p1Level2 || '-';
-            p1bGender.textContent = genderText(state.p1Gender2);
-            updateStatusBadge(p1bStatus, state.p1StatusCond2);
-            p1bHpBar.style.width = p1Pct + '%';
-            p1bHpBar.style.backgroundColor = hpColor(p1Pct);
-        }
-        if (state.p2MonSpecies2) {
-            const p2Max = state.p2MonMaxHP2 > 0 ? state.p2MonMaxHP2 : 1;
-            const p2Cur = Math.min(state.p2MonCurrentHP2, p2Max);
-            const p2Pct = Math.max(0, Math.min(100, (p2Cur / p2Max) * 100));
-            p2bName.textContent = getSpeciesName(state.p2MonSpecies2, p2bName);
-            p2bLevel.textContent = state.p2Level2 || '-';
-            p2bGender.textContent = genderText(state.p2Gender2);
-            updateStatusBadge(p2bStatus, state.p2StatusCond2);
-            p2bHpBar.style.width = p2Pct + '%';
-            p2bHpBar.style.backgroundColor = hpColor(p2Pct);
-            p2bHpText.textContent = `${p2Cur} / ${p2Max}`;
-        }
+    p1bCard.classList.toggle('hidden', !inDoubles || !p1Valid);
+    p2bCard.classList.toggle('hidden', !inDoubles || !p2Valid);
+    p1bPlatform.classList.toggle('hidden', !inDoubles || !p1Valid);
+    p2bPlatform.classList.toggle('hidden', !inDoubles || !p2Valid);
+
+    if (inDoubles && p1Valid) {
+        const p1Max = state.p1MonMaxHP2 > 0 ? state.p1MonMaxHP2 : 1;
+        const p1Cur = Math.min(state.p1MonCurrentHP2, p1Max);
+        const p1Pct = Math.max(0, Math.min(100, (p1Cur / p1Max) * 100));
+        p1bName.textContent = getSpeciesName(state.p1MonSpecies2, p1bName);
+        p1bLevel.textContent = state.p1Level2 || '-';
+        p1bGender.textContent = genderText(state.p1Gender2);
+        updateStatusBadge(p1bStatus, state.p1StatusCond2);
+        p1bHpBar.style.width = p1Pct + '%';
+        p1bHpBar.style.backgroundColor = hpColor(p1Pct);
+        setSprite(p1bSprite, state.p1MonSpecies2, false);
+    }
+    if (inDoubles && p2Valid) {
+        const p2Max = state.p2MonMaxHP2 > 0 ? state.p2MonMaxHP2 : 1;
+        const p2Cur = Math.min(state.p2MonCurrentHP2, p2Max);
+        const p2Pct = Math.max(0, Math.min(100, (p2Cur / p2Max) * 100));
+        p2bName.textContent = getSpeciesName(state.p2MonSpecies2, p2bName);
+        p2bLevel.textContent = state.p2Level2 || '-';
+        p2bGender.textContent = genderText(state.p2Gender2);
+        updateStatusBadge(p2bStatus, state.p2StatusCond2);
+        p2bHpBar.style.width = p2Pct + '%';
+        p2bHpBar.style.backgroundColor = hpColor(p2Pct);
+        p2bHpText.textContent = `${p2Cur} / ${p2Max}`;
+        setSprite(p2bSprite, state.p2MonSpecies2, true);
     }
 
     // Glow the deciding card pair in doubles (card 1 = the WAITING battler
@@ -1132,6 +1163,7 @@ function connectWebSocket() {
                     && data.battleEnded === false && prevBattleState.battleEnded === true) {
                     clearLog();
                     lastLoggedTurn = 0;
+                    resetSecondSlots();
                 }
 
                 // RAM event-driven logging: only log when the game confirmed

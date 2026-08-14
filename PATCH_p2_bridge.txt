@@ -660,3 +660,54 @@ rebuild. Cache buster v=20 -> v=21 (app.js).
 Build: green. Main: ROM 14934535, EWRAM 250337 (95.50%), IWRAM 30892
 (94.27%). Modern: ROM 13300788, EWRAM 250348, IWRAM 30416.
 =============================================================================
+
+=============================================================================
+BUILD 2026-08-15: Slot-2 layout fix (stale cards / missing bases) + v=22
+=============================================================================
+
+1. STALE SLOT-2 UI IN SINGLES (root cause: no generic .hidden rule):
+   - style.css only had SCOPED hide rules (.party-drawer.hidden,
+     .bag-drawer.hidden, .move-tooltip.hidden, .modal-overlay.hidden).
+     The slot-2 cards (.info-box-double.hidden) and the new second
+     platforms matched NOTHING, so they stayed visible forever - a double
+     battle's slot-2 cards kept their stale text (e.g. "Linoone") and
+     overlapped the slot-1 cards/HP readouts after the next single battle.
+   - Fix: NEW generic .hidden { display: none !important; } rule in
+     style.css (covers the slot-2 cards AND the new platforms).
+   - NEW resetSecondSlots() in app.js: hard-unmounts both slot-2 cards,
+     both bases and both sprites (clears name/level/gender/HP text, clears
+     sprite srcs, drops the .deciding glow). Called on the battle-start
+     edge (battleEnded 1->0) alongside clearLog(), so no doubles leftovers
+     can leak into a new single battle.
+
+2. MISSING SECOND BASES/SPRITES IN DOUBLES:
+   - index.html: only one platform per side existed. Added p1-platform2
+     (top left) and p2-platform2 (bottom right), each with its own
+     .battle-base + #p1b-sprite/#p2b-sprite, marked hidden by default.
+   - style.css: .p1-platform2 (top:28% left:10%) / .p2-platform2
+     (bottom:2% right:10%) mirroring the originals.
+   - app.js renderSecondCards: toggles the platforms + sets the second
+     sprites (back sprites for P2), only when isDoubleBattle AND the
+     mon2 species is valid; clears them otherwise.
+
+3. P2 CARD OVERLAP IN DOUBLES:
+   - .p2-card2 was at bottom:25% right:2% - same bottom row as .p2-card
+     (right:18%), so the two >=250px cards overlapped horizontally and
+     hid the HP readouts. Now stacked VERTICALLY below the first card:
+     .p2-card2 { bottom:6%; right:18% } (same column, no overlap).
+
+4. MOVE NAMES: the full 354-entry Gen 3 table (from the evening build) is
+   confirmed present and complete in app.js (ids 1..354 = every move the
+   ROM can produce; verified against include/constants/moves.h max id 354).
+   The reported "Move #3210"/"Move #500" placeholders CANNOT be produced by
+   a current Lua + current ROM (partyData moves are u16 ids <= 354);
+   values like 3210 occur only when the Lua script is stale (old partyData
+   base o+212) or the ROM predates the doubles build (Lua reads past the
+   572-byte state into gP2ActionBuffer/garbage for party slots 4-5).
+   Remedy: reload mgba_bridge.lua in mGBA AND use the doubles ROM - the
+   browser table itself needs no masking (gen 3 move ids are raw 1..354).
+
+Symbols: UNCHANGED - no C-side edits; gP2ActionBuffer stays 0x0203D1D8.
+Cache buster v=21 -> v=22 (index.html, app.js, style.css).
+No ROM rebuild required (browser-only changes).
+=============================================================================

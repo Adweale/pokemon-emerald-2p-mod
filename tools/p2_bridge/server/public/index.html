@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>P2 Mod - Opponent POV Battle</title>
-    <link rel="stylesheet" href="style.css?v=21">
+    <link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
     <div id="app">
@@ -24,10 +24,22 @@
                         <img id="p1-sprite" class="pokemon-sprite" alt="P1">
                     </div>
 
+                    <!-- P1 second platform (double battles only, top left) -->
+                    <div class="platform-wrapper p1-platform2 hidden">
+                        <div class="battle-base"></div>
+                        <img id="p1b-sprite" class="pokemon-sprite" alt="P1 B">
+                    </div>
+
                     <!-- P2 Platform (Bottom Left) -->
                     <div class="platform-wrapper p2-platform">
                         <div class="battle-base"></div>
                         <img id="p2-sprite" class="pokemon-sprite" alt="P2">
+                    </div>
+
+                    <!-- P2 second platform (double battles only, bottom right) -->
+                    <div class="platform-wrapper p2-platform2 hidden">
+                        <div class="battle-base"></div>
+                        <img id="p2b-sprite" class="pokemon-sprite" alt="P2 B">
                     </div>
 
                     <!-- P1 (Main Player) info card - top left -->
@@ -202,6 +214,6 @@
     <!-- Move hover tooltip -->
     <div id="move-tooltip" class="move-tooltip hidden"></div>
 
-    <script src="app.js?v=21"></script>
+    <script src="app.js?v=22"></script>
 </body>
 </html>

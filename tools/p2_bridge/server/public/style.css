@@ -154,10 +154,12 @@ body {
     right: 18%;
 }
 
-/* P2 second active mon (double battles): left of the first P2 card */
+/* P2 second active mon (double battles): stacked VERTICALLY below the
+ * first card (same right edge) so the two cards never overlap and the
+ * HP readouts stay legible. */
 .p2-card2 {
-    bottom: 25%;
-    right: 2%;
+    bottom: 6%;
+    right: 18%;
 }
 
 /* Glow accent: the card pair currently being decided on in double battles */
@@ -245,6 +247,12 @@ body {
 }
 
 /* ---------- Platforms (base wrapper locks sprite to base) ---------- */
+/* Generic hide (used by the slot-2 cards/platforms, drawers, modals).
+ * !important beats the .info-box / .platform-wrapper display rules. */
+.hidden {
+    display: none !important;
+}
+
 .platform-wrapper {
     position: absolute;
     display: flex;
@@ -260,10 +268,26 @@ body {
     height: 140px;
 }
 
+/* P1 second active mon (double battles): top left */
+.p1-platform2 {
+    top: 28%;
+    left: 10%;
+    width: 280px;
+    height: 140px;
+}
+
 /* P2 Location (Bottom Left) */
 .p2-platform {
     bottom: 2%;
     left: 8%;
+    width: 360px;
+    height: 180px;
+}
+
+/* P2 second active mon (double battles): bottom right */
+.p2-platform2 {
+    bottom: 2%;
+    right: 10%;
     width: 360px;
     height: 180px;
 }

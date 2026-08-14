@@ -205,6 +205,9 @@ second until it connects.
   the active mon. Duplicate items (e.g. 2x Full Restore) each resolve to their first
   live bag slot, so every copy works until it is consumed.
 - **Party drawer** (`ℹ` button): full stats, HP, moves with type/power/accuracy/PP.
+  Move names resolve locally from the embedded 354-move Gen 3 table (no PokeAPI
+  needed); if a member ever shows "Move #<big number>", the mGBA Lua script is
+  stale (old partyData offsets) - reload it.
 - **Forfeit** (`FORFEIT` button) awards P1 the win and prints
   "Player 2 has forfeited the battle!" in both the game and the log.
 - **Refreshing the page** mid-battle is safe: the server replays the last snapshot
