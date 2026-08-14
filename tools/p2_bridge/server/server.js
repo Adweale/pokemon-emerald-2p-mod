@@ -219,12 +219,41 @@ const bridgeServer = net.createServer((socket) => {
                 webSockets.add(socket);
                 console.log('[P2 Server] Web Browser WebSocket connected.');
 
+                // Authoritative-client policy: only the NEWEST browser tab
+                // may send actions. Zombie tabs (leftovers from page
+                // refreshes) would otherwise double-deliver every action to
+                // the Lua bridge, which re-applies the second copy at the
+                // next decision point and plays the wrong move/switches.
+                const staleSockets = [];
+                for (const ws of webSockets) {
+                    if (ws !== socket) staleSockets.push(ws);
+                }
+                for (const ws of staleSockets) {
+                    webSockets.delete(ws);
+                    try { ws.end(); } catch (e) {}
+                    console.log('[P2 Server] Dropped stale browser tab (authoritative client replaced).');
+                }
+
                 // Send mGBA connection status
                 socket.write(encodeWSFrame(JSON.stringify({ type: 'status', mgbaConnected: mgbaSocket !== null })));
 
-                // Send current battle state if available
+                // Send current battle state if available - marked as a REPLAY.
+                // A replayed snapshot can carry a stale "waiting" flag from a
+                // previous session, so the browser must NOT unlock controls or
+                // log anything from it; it waits for the fresh poll below.
                 if (latestBattleState) {
-                    socket.write(encodeWSFrame(latestBattleState));
+                    const replayed = latestBattleState.replace(
+                        '"type":"state"',
+                        '"type":"state","replayed":true'
+                    );
+                    socket.write(encodeWSFrame(replayed));
+                }
+
+                // Ask the Lua bridge for a FRESH state snapshot (it will
+                // re-broadcast on the next frame) so the browser never acts
+                // on a stale "waiting" flag.
+                if (mgbaSocket) {
+                    mgbaSocket.write('{"type":"poll","cmd":"state"}\n');
                 }
 
                 buffer = Buffer.alloc(0);
@@ -297,6 +326,11 @@ const bridgeServer = net.createServer((socket) => {
                     } else if (parsed.actionType !== undefined && parsed.actionIndex !== undefined) {
                         // Relay browser actions that arrive via TCP (unused path)
                         mgbaSocket && mgbaSocket.write(line + '\n');
+                    } else {
+                        // Diagnostics from the Lua bridge (actionApplied,
+                        // luaError, ...): log them so failures are visible
+                        // in the server log, never relay to the browser.
+                        console.log('[P2 Server] From Lua: ' + line);
                     }
                 } catch (e) {
                     // Non-JSON line: ignore

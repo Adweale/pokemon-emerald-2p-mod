@@ -78,4 +78,443 @@ HUNK 4 - Modify OpponentHandleChooseMove & Add OpponentP2WaitForMove:
 +    BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_EXEC_SCRIPT, (moveSlot) | (gBattlerTarget << 8));
 +    OpponentBufferExecCompleted();
 +}
+
+HUNK 5 - Reset Turn Counter Per Battle (SetControllerToOpponent):
+-static void SetControllerToOpponent(void)
+-{
+-    gBattlerControllerFuncs[gActiveBattler] = OpponentBufferRunCommand;
+-}
++void SetControllerToOpponent(void)
++{
++    P2Bridge_Init();
++    gBattlerControllerFuncs[gActiveBattler] = OpponentBufferRunCommand;
++}
+
+HUNK 6 - Capture Every Displayed Battle String (src/battle_message.c):
+Add include:  #include "p2_bridge.h"   (after "palette.h")
+
+-u32 BattleStringExpandPlaceholdersToDisplayedString(const u8 *src)
+-{
+-    return BattleStringExpandPlaceholders(src, gDisplayedStringBattle);
+-}
++u32 BattleStringExpandPlaceholdersToDisplayedString(const u8 *src)
++{
++    u32 ret = BattleStringExpandPlaceholders(src, gDisplayedStringBattle);
++    P2Bridge_CaptureMessage();
++    return ret;
++}
+
+NOTE: P2Bridge_CaptureMessage() (src/p2_bridge.c) copies the fully expanded
+gDisplayedStringBattle into gP2StateBuffer.lastMessage, converting the GBA
+font encoding to plain ASCII via P2Bridge_GbaToAscii() (charmap.txt: 0x00 is
+SPACE in this build, 0xFF is EOS; letters live at 0xBB-0xEE, digits at
+0xA1-0xAA - raw bytes must NEVER reach the Lua/JSON layer or the log shows
+garbage like "ST" fragments), and advances gP2StateBuffer.msgSequenceId
+(u16 at struct offset 200) on EVERY render - repeated identical lines
+(the same move used twice, "lost X%!" twice) are separate log entries and
+must never be content-deduped anywhere. It reads ONLY
+gDisplayedStringBattle - never the gBattleTextBuff pre-expansion templates.
+Every battle string (P1 and P2 moves, damage, statuses, send-outs) funnels
+through this function, so both sides' messages are captured live. The Lua
+bridge broadcasts mid-turn whenever the sequence advances; the browser
+appends log lines only for sequence advances (never on button clicks), which
+fixes turn-order drift and duplicate-line flooding.
+
+STREAMING FILTERS (all in P2Bridge_CaptureMessage):
+- Trainer-only: `if (!(gBattleTypeFlags & BATTLE_TYPE_TRAINER)) return;` -
+  wild battles, link battles and overworld text are NEVER streamed.
+- P1 prompt: messages starting "What will " (gText_WhatWillPkmnDo) are the
+  P1-side action-selection prompt and are dropped.
+- Battle-end latch (u8 battleEnded at struct offset 194, serialized to the
+  browser): the final "Player defeated TRAINER X!" / "Player lost against
+  TRAINER X!" line is logged, then the latch trips and the bridge goes dark -
+  EXP gains ("EXP. Points!"), level-ups ("grew to LV."), learned moves
+  (" learned "), prize money ("for winning!") and the trainer's post-battle
+  dialogue never reach P2 (they reveal team progression). P2Bridge_Init
+  resets the latch at every battle start; the browser clears its log on the
+  battleEnded 1->0 edge, so each trainer battle starts with a clean log.
+
+NOTE: Single-click handshake: app.js keeps `p2WaitingForInput` (true only
+while a FRESH broadcast reports waiting=1) and clears it + disables the
+controls the instant an action is sent, so a second click is rejected until
+the next decision. The Lua ACTION handler writes type/index to
+gP2ActionBuffer then sets gP2WaitingForInput=0 in RAM, unblocking the GBA
+immediately (the controller poll loop checks the flag every frame - no menu
+or frame-tick wait). On browser reconnect the server replays the last state
+marked "replayed":true (browser ignores it for controls/logging) and sends a
+"poll" to the Lua, which re-broadcasts a fresh state on the next frame -
+this kills the stale-waiting double-click case after page reloads.
+
+NOTE: P2Bridge_Init() (src/p2_bridge.c) resets gP2WaitingForInput, enables the
+mode, clears the action buffer, zeroes gBattleResults.battleTurnCounter AND
+gP2StateBuffer.turnCount (so intro lines broadcast turnCount=0 and the
+browser never shows a stale header), AND clears the battleEnded latch.
+SetControllerToOpponent runs once per battle start, so the browser's turn
+count restarts at 1 for every new battle even though the engine never resets
+the counter itself. Turn headers are logged only on genuine turnCount>0
+changes inside the seq-gated log path, so "--- Turn 1 ---" appears on the
+first move of the very first turn - identical placement for every turn.
+=============================================================================
+=============================================================================
+FEATURE 2026-08-13: BAG ITEM ACTIONS + FORFEIT (actionType 2 and 3)
+-----------------------------------------------------------------------------
+- P2BattleState.availableItems[4] (u16, struct offset 194-201) exports the
+  OPPONENT TRAINER's live bag. Source is the engine's own in-battle copy:
+  gBattleResources->battleHistory->trainerItems[] (compacted list populated
+  from gTrainers[gTrainerBattleOpponent_A].items at battle start by
+  BattleAI_SetupAIData's mirror loop; note: gBattleResources->trainerBuild
+  DOES NOT EXIST in this tree - trainerBuild is a pokefirered concept).
+  battleEnded moved from offset 194 to 202 (Lua read8(202)).
+- ACTION_TYPE 2 (P2_ACTION_ITEM, actionIndex = bag slot 0-3): OpponentP2WaitForAction
+  calls P2Bridge_UseItem() which mirrors the AI item flow EXACTLY
+  (battle_ai_switch_items.c:936-938): writes the item id into
+  gBattleStruct->chosenItem[(battler/2)*2] (fetched back by the engine via
+  the CONTROLLER_OPENBAG round trip -> gBattleBufferB[battler][1..2] ->
+  gLastUsedItem), sets AI_itemType[battler/2] via the mirror of GetAI_ItemType
+  (script selector for gBattlescriptsForUsingItem) + AI_itemFlags=0, then
+  consumes the slot (trainerItems[i]=ITEM_NONE) so the browser's bag stays
+  honest. Invalid/empty slots fall back to a move. Items are used on the
+  ACTIVE mon only, like the AI.
+- ACTION_TYPE 3 (P2_ACTION_FORFEIT): P2Bridge_Forfeit() pushes the line
+  "Player 2 has forfeited the battle!" (same wording as the in-game
+  STRINGID_P2_FORFEITED text) through the string expander (so the
+  capture hook logs it to P2's browser + bumps msgSequenceId), trips the
+  battleEnded latch, then zeroes the stored HP of the whole enemy party
+  (gEnemyParty, a per-battle copy - never persisted, safe). We NEVER write
+  gBattleOutcome directly: checkteamslost (battle_script_commands.c) ORs
+  B_OUTCOME_WON/LOST with |= and has no early out, so a direct write could
+  collide (1|2=3 -> DREW -> shown as a LOSS). Instead the engine's own team
+  check sees the enemy at 0 HP on the first following faint/forced switch,
+  sets B_OUTCOME_WON, and sEndTurnFuncsTable[1] runs HandleEndTurn_BattleWon
+  - P1's real victory (win flag included) and clean overworld return.
+- After a forfeit, OpponentHandleChooseAction auto-plays (re-asserts the
+  forfeit + emits B_ACTION_USE_MOVE) without ever re-prompting the browser
+  (P2Bridge_IsForfeitPending gate), so the forfeited state can't hang.
+- Browser: OPEN BAG button opens the bag drawer (deduplicated item cards
+  with xN quantities, PokeAPI fallback names), FORFEIT button (red outline)
+  opens the confirmation modal (#forfeit-modal), confirm sends
+  {actionType:3, actionIndex:0}; both are gated on p2WaitingForInput and
+  the UI locks after sending, exactly like moves/switches.
+- Symbols changed: gP2ActionBuffer moved 0x0203D02C -> 0x0203D034 (struct
+  grew 8 bytes: availableItems). gP2StateBuffer/WAITING stay at
+  0x0203CF68/0x0203CF64, mode flag 0x0203CF65. symbols.json updated (both
+  trees). Lua defaults updated. Cache buster v=16.
+=============================================================================
+CORRECTION 2026-08-13 (FORFEIT FIX): the first forfeit implementation zeroed
+the enemy party's stored HP (gEnemyParty) to bait checkteamslost into
+setting B_OUTCOME_WON. That broke forced-switch handling: once the active
+mon fainted, the fainted mon's party entry was 0 HP, the engine's forced
+switch picked it again, it instantly re-fainted, and the switch/faint chain
+looped forever (HP draining 0 -> max -> 0 on screen, game never progressed).
+P2Bridge_Forfeit() now simply assigns gBattleOutcome = B_OUTCOME_WON
+directly (no party HP touching). This is safe despite checkteamslost's
+|= semantics: it only ORs in B_OUTCOME_LOST when the PLAYER's team totals
+0 HP, which cannot occur while the game is still prompting for P2's action
+(a player-team wipe ends the battle immediately, so no P2 prompt can exist
+in that state); its |= B_OUTCOME_WON (1) is idempotent. The turn loop then
+routes to sEndTurnFuncsTable[1] = HandleEndTurn_BattleWon -> P1's normal
+victory (fanfare + win flag) -> overworld. Symbols did not move.
+=============================================================================
+FEATURE 2026-08-13: ON-SCREEN FORFEIT MESSAGE (GBA text window)
+-----------------------------------------------------------------------------
+The forfeit line is now ALSO printed in the GBA battle text window, right
+before the "Player defeated {CLASS} {NAME}!" banner, only when P2 forfeited.
+The P2Bridge_Forfeit browser line uses the SAME wording as the in-game text
+("Player 2 has forfeited the battle!"); the later in-game print of that line
+runs while the battleEnded latch is already dark, so the seq-gated capture
+logs the forfeit line exactly once, identical on both sides.
+
+Tree-file hunks (pokeemerald tree; mod repo does not track these files):
+1. include/constants/battle_string_ids.h:
+   +#define STRINGID_P2_FORFEITED               381    (after TRAINER2WINTEXT)
+   -#define BATTLESTRINGS_COUNT                 381
+   +#define BATTLESTRINGS_COUNT                 382
+2. src/battle_message.c:
+   +static const u8 sText_P2Forfeited[] = _("Player 2 has forfeited\nthe battle!\p");
+   (placed next to sText_ForfeitedMatch; forward decl added near line 516,
+   next to sText_Trainer2LoseText, because the table precedes the statics)
+   Table entry (designated initializer, appended before the closing brace):
+   +[STRINGID_P2_FORFEITED - BATTLESTRINGS_TABLE_START] = sText_P2Forfeited,
+3. data/battle_scripts_1.s (inserted directly above BattleScript_LocalTrainerBattleWon):
+   +BattleScript_P2ForfeitWon::
+   +    printstring STRINGID_P2_FORFEITED
+   +    waitmessage B_WAIT_TIME_LONG
+   +    goto BattleScript_LocalTrainerBattleWon
+   (goto - not jump - matches the local win script's own style)
+4. include/battle_scripts.h:
+   +extern const u8 BattleScript_P2ForfeitWon[];
+5. src/battle_main.c HandleEndTurn_BattleWon (trainer/lose-text branch):
+   +#include "p2_bridge.h"   (added to ALPHABETICAL include block)
+   -gBattlescriptCurrInstr = BattleScript_LocalTrainerBattleWon;
+   +gBattlescriptCurrInstr = P2Bridge_IsForfeitPending()
+   +    ? BattleScript_P2ForfeitWon : BattleScript_LocalTrainerBattleWon;
+
+Mechanics: BufferStringBattle (battle_message.c) resolves IDs >=
+BATTLESTRINGS_TABLE_START (12) via gBattleStringsTable[stringID - 12]
+(designated initializers, so appending never shifts existing entries).
+The controller's printstring path (OpponentHandlePrintString ->
+BufferStringBattle -> printstring resolve) funnels through the P2 capture
+hook, hence the second browser log line. static-data-based
+P2Bridge_IsForfeitPending() stays latched through the win-script selection
+at turn N+1 start (cleared by P2Bridge_Init at the next battle), so the
+message only appears on actual forfeits; normal wins select the vanilla
+script.
+
+Build: green, ROM 14932727, EWRAM 249913 (95.33%), IWRAM 30892 (94.27%).
+Symbols DID NOT move (verified via nm: BattleScript_P2ForfeitWon
+0x082DAB81 sits right before BattleScript_LocalTrainerBattleWon
+0x082DAB8C; gP2ActionBuffer 0x0203D034, P2Bridge_Forfeit 0x08E3D9EC,
+P2Bridge_IsForfeitPending 0x08E3D9E0 all unchanged) - no lua/symbols.json
+updates needed. Cache buster stays v=16 (no public-file changes).
+=============================================================================
+FEATURE 2026-08-14: PARTY INSPECTION + BENCH ITEM TARGETING
+-----------------------------------------------------------------------------
+Struct changes (include/p2_bridge.h):
+- P2BattleState grew 204 -> 564 bytes in RAM:
+  o+203 u8  itemTargetSlot (P2_ITEM_TARGET_NONE = 6 sentinel = no bench target)
+  o+204  partyData[6] = struct P2PartyMember (field block 58 bytes; armcc
+  rounds the struct to 60 bytes, so the RAM stride is 60 - fields stay at the
+  unrounded offsets):
+     o+0  u16 species (P2Bridge_NationalSpecies - real dex id, not 0xFFFF)
+     o+2  u8  level           o+3  u8  gender (MON_MALE/FEMALE/GENDERLESS)
+     o+4  u16 currentHP       o+6  u16 maxHP       o+8  u16 status
+     o+10 u16 stats[6] = HP/ATK/DEF/SPEED/SPATK/SPDEF (MON_DATA_ATK order,
+          NOT "stat" ids - those don't exist in this tree)
+     o+22 u16 moves[4]        o+30 u8 pp[4]        o+34 u8 ppMax[4]
+     o+38 u8  moveTypes[4] (Gen3 type constants 0-17 from gBattleMoves)
+     o+42 u16 movePowers[4]   o+50 u16 moveAccuracy[4]
+  Empty slots are all-0 (species 0, level 0). Fill happens in
+  P2Bridge_UpdateState only when a battle is running (intro turnCount>0
+  guard), so party data is never read from the save-meta copy at
+  offsets 108-145 (partyPreview is NOT exported - slots 3+ have real data
+  in battle; P2_PARTY_SIZE = 6 constant alongside P2_ITEM_TARGET_NONE in
+  p2_bridge.h).
+- P2ActionResponse grew 2 -> 6 bytes: o+0 actionType, o+1 actionIndex,
+  o+2 targetPartyIndex (0xFF = active mon, 0-5 = bench slot), o+4 u16 itemId.
+- P2Bridge_UseItem signature changed bool8 -> u16 (returns the used item id;
+  0 = rejected).
+
+Bench item validation (P2Bridge_CanUseItemOnBench, src/p2_bridge.c):
+- Full Restore: allowed when target HP < max OR has status (mirrors AI).
+- ITEM4_HEAL_HP + ITEM4_REVIVE: allowed only when target HP == 0
+  (revive-on-bench works: PokemonUseItemEffects runs with usedByAI=FALSE
+  and battler = MAX_BATTLERS_COUNT, healing the raw party slot via
+  SetMonData - no battle context needed).
+- ITEM4_HEAL_PP: always allowed.
+- ITEM3_STATUS_ALL: allowed only when target has status. AI_itemType for
+  bench is forced to AI_ITEM_HEAL_HP (script selector only).
+- Eggs, empty slots, and unusable-on-bench items (X stat, Guard Spec,
+  Rare Candy - they route through gBattleMons[gActiveBattler]) are rejected
+  with return 0.
+Item consumption: gBattleResources->battleHistory->trainerItems[slot] is
+zeroed AFTER validation passes (in P2Bridge_UseItem) but BEFORE the use
+script runs; the target slot is latched in itemTargetSlot (o+203), the item
+id rides back to the engine via the controller's ret16 (see below), and
+Cmd_useitemonopponent clears the itemTargetSlot latch after it applies the
+item to the bench member. If the browser picks an item id that doesn't match
+the bag slot (desync), P2Bridge_UseItem rejects it (cross-check), the
+browser re-prompts.
+Item names come from gItems[item].name (gItemNames does NOT exist in this
+tree) - the narration "Player 2 used a {ITEM} on {SPECIES}!" (containing
+gSpeciesNames) is built into gDisplayedStringBattle by
+P2Bridge_NarrateBenchItem, so the capture hook logs it to the browser
+without showing a GBA text window (active-battler text windows would fight
+the trainer banner).
+
+Engine flow:
+- battle_controller_opponent.c OpponentP2WaitForAction (ITEM branch): calls
+  P2Bridge_UseItem(); for a BENCH use it emits BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE,
+  B_ACTION_USE_ITEM, usedItem) - the ret16 is the item id. battle_main.c's
+  receive path (B_ACTION_USE_ITEM, line ~4407) accepts ret16 != 0 and sets
+  gLastUsedItem from the buffer bytes directly (ret16 == 0 would re-prompt).
+  Active-mon uses keep emitting (B_ACTION_USE_ITEM, 0). Rejected bench uses
+  return to the browser (P2Bridge_UpdateState + gP2WaitingForInput = 1) -
+  no move fallback anymore. Unused `slot` local removed.
+- battle_script_commands.c Cmd_useitemonopponent: if
+  gP2StateBuffer.itemTargetSlot != P2_ITEM_TARGET_NONE, applies the item to
+  &gEnemyParty[itemTargetSlot] with usedByAI=FALSE, then clears the latch.
+- battle_util.c HandleAction_UseItem: bench use selects
+  BattleScript_P2ItemOnBench, otherwise gBattlescriptsForUsingItem[AI_itemType].
+- data/battle_scripts_2.s (right after BattleScript_OpponentUsesHealItem),
+  extern in include/battle_scripts.h:
+  BattleScript_P2ItemOnBench::
+      printstring STRINGID_EMPTYSTRING3
+      pause B_WAIT_TIME_MED
+      playse SE_USE_ITEM
+      printstring STRINGID_TRAINER1USEDITEM
+      waitmessage B_WAIT_TIME_LONG
+      useitemonopponent
+      moveendcase MOVEEND_MIRROR_MOVE
+      finishaction
+  No datahpupdate/healthbar: there is no active-battler HP change to show.
+
+Lua (mgba_bridge.lua):
+- write16() helper added. ACTION handler parses targetPartyIndex (default
+  0xFF) and itemId (default 0): write8(ADDR_ACTION+2),
+  write16(ADDR_ACTION+4). State JSON gains "partyData":[{species, level,
+  gender, curHP, maxHP, status, stats{}, moves{}, pp{}, ppMax{}, types{},
+  powers{}, accuracy{}}] per slot - member base = o+204, STRIDE 60 (NOT the
+  50 of the earlier draft; verified against the map: gP2ActionBuffer moved
+  by exactly 364 = 360 (partyData) + 4 (action buffer) bytes).
+
+Browser (server/public, cache buster v=17 for style.css + app.js):
+- Bag drawer: items in the targetable classes (heal {13,20,21,22,46,47},
+  cure {18,23,26,27,28,29,54}, revive {24,25,49}, fullRestore {19},
+  pp {50,51,52,53}) open #target-select-modal (active mon first, then the
+  6 bench members; invalid rows greyed per the C validation model,
+  e.g. potion on full HP, revive on living mon). Other items send
+  sendAction(2, slot, {itemId}) directly.
+- sendAction(actionType, actionIndex, extra) now carries targetPartyIndex
+  and itemId; the modal buttons send via the same path (UI locks like
+  every other action).
+- Party drawer: ℹ button per slot opens #pokemon-info-modal (name/slot/lv/
+  gender/HP bar + the 6 stats reordered [0,1,2,4,5,3] = HP Atk Def SpA SpD
+  Spe, move table with type+power+accuracy+pp). Banded between move buttons
+  and the ℹ button: move hover tooltips (#move-tooltip) with Gen3 physical/
+  special category (status = power 0; physical types
+  {normal,fighting,flying,ground,rock,bug,ghost,poison,steel}) and flavor
+  text from pokeapi.co move endpoints (emerald -> ruby-sapphire ->
+  firered-leafgreen flavor preference, cached in moveDescCache).
+
+Symbols changed (verified via nm after build):
+- gP2ActionBuffer 0x0203D034 -> 0x0203D19C (struct grew). gP2StateBuffer
+  stays 0x0203CF68, gP2WaitingForInput 0x0203CF64, gP2ModeEnabled
+  0x0203CF65. XOR: 0x0203D19C - 0x0203CF68 = 564 = new state size, matching
+  the EWRAM delta +364 (360 partyData + 4 action buffer).
+- Function addresses moved (code added): P2Bridge_UseItem 0x08E3DCB4
+  (was 0x08E3D964) etc. Not used by the Lua bridge (C calls them
+  internally) - only the four data symbols matter.
+- BOTH trees' symbols.json and the Lua SYMBOLS defaults updated
+  (2026-08-14 build). export_symbols.py DEFAULT_SYMBOLS updated too
+  (its gP2ActionBuffer default was stale at 0x0203CFA4).
+
+Build: green, ROM 14933759 (+32), EWRAM 250277 (95.47%) - was 249913,
+IWRAM 30892 (94.27%) - unchanged. Both pokeemerald.gba and
+pokeemerald_modern.gba built, no-warnings.
+=============================================================================
+FIX 2026-08-14: STATUS BITMASK PARSING MISMATCH (PAR showing as FRZ)
+-----------------------------------------------------------------------------
+Bug: app.js's formatStatus/STATUS_NAMES decoded the raw STATUS1_* byte with
+masks SHIFTED by one condition vs the Gen 3 layout (constants/battle.h):
+0x7 read as PSN but is SLEEP, 0x8 as BRN but is POISON, 0x10 as PAR but is
+BURN, 0x20 as SLP but is FREEZE, 0x40 as FRZ but is PARALYSIS. Result: a
+paralyzed mon (0x40) rendered the cyan FRZ badge, and diffStatus narrated
+the wrong condition ("was Burned!" on paralysis).
+
+Fix: the bridge now maps the bitmask to EXPLICIT strings once, and the
+browser never touches raw status bits.
+- C (include/p2_bridge.h): p2StatusCond o+1 and p1StatusCond o+39 became
+  char[5] NUL-terminated fields holding "SLP"/"PSN"/"BRN"/"FRZ"/"PAR"/"NONE".
+  src/p2_bridge.c: new static P2Bridge_GetStatusString() (STATUS1_SLEEP ->
+  SLP, STATUS1_PSN_ANY -> PSN, STATUS1_BURN -> BRN, STATUS1_FREEZE -> FRZ,
+  STATUS1_PARALYSIS -> PAR, else NONE; status1 holds at most one primary
+  condition in Gen 3, sleep spans bits 0-2) feeds both slots in
+  P2Bridge_UpdateState. Struct offsets moved +8: p2MonSpecies o+6,
+  p2MonCurrentHP o+8, p2MonMaxHP o+10, p2Moves o+12, p2PP o+20,
+  p2PartyMaxHP o+24, p2PartyHP o+30, p1MonSpecies o+42, p1StatusCond o+43,
+  p1MonCurrentHP o+48, p1MonMaxHP o+50, p2PartySpeciesFull o+52,
+  p1MonSpeciesFull o+64, p1PartyAlive o+66, turnCount o+67, p1Level o+68,
+  p2Level o+69, p1Gender o+70, p2Gender o+71, lastMessage o+72,
+  msgSequenceId o+200, availableItems o+202, battleEnded o+210,
+  itemTargetSlot o+211, partyData o+212 (stride 60 unchanged). State size
+  564 -> 572.
+- Lua (mgba_bridge.lua): readStatusStr() (NUL-terminated char read) for the
+  two active status fields; statusToStr() maps the raw partyData member
+  status u16 to the same wire strings (SLP=0x07, PSN=0x08, TOX=0x80 -> PSN,
+  BRN=0x10, FRZ=0x20, PAR=0x40); wire JSON changed "p2StatusCond":N /
+  "p1StatusCond":N / member "status":N to "%s" strings. All state read
+  offsets migrated per the +8 shift above.
+- Web (app.js): formatStatus takes the string ("NONE"/empty/0 -> hidden),
+  STATUS_NAMES keyed by code for diffStatus narration (no bit shifts),
+  new updateStatusBadge(el, statusStr) sets textContent + className
+  'status-badge status-<code>' and toggles hidden; targetValidForClass
+  checks t.status && t.status !== 'NONE' (heal bench validation uses the
+  string contract like the C-side model).
+- style.css: badge colors now mirror the GBA in-battle text (.psn #a040a0,
+  .brn #e04000, .par #d0a000, .slp #808080, .frz #00a0c0).
+- Cache buster v=16 -> v=18 (style.css + app.js).
+
+Symbols changed (verified via nm): gP2ActionBuffer 0x0203D19C ->
+0x0203D1A4 (+8, exactly the char[5] growth; state 564 -> 572). Waiting/
+State/Enabled unchanged. symbols.json (both trees), Lua SYMBOLS defaults
+and export_symbols.py DEFAULT_SYMBOLS all updated to the 2026-08-14
+status-string build.
+
+Build: green, ROM 14933911 (+152, the GetStatusString code), EWRAM 250285
+(95.48%) - was 250277, IWRAM 30892 (94.27%) - unchanged. Both ROMs built.
+=============================================================================
+FIX 2026-08-14: MISSING LOG LINES + FULL-RESTORE DESYNC + STALE-ACTION REPLAY
+-----------------------------------------------------------------------------
+Three user-reported bugs, all confirmed against the code before fixing:
+
+1) Battle feed dropped repeated banners. Both the C capture gate AND the
+   browser applied content-deduping: P2Bridge_CaptureMessage bumped
+   msgSequenceId only when the text changed, and app.js's gameChanged
+   required prev.lastMessage != state.lastMessage. Identical repeats are
+   NORMAL in battles ("Zigzagoon lost 18% of its health!" twice in one
+   turn, "The opposing Mudkip used TACKLE!" twice), so the second copy
+   never reached the browser. Fixed at BOTH layers:
+   - src/p2_bridge.c P2Bridge_CaptureMessage: changed-flag removed; the
+     seq is NOW bumped on every render (cap 0xFFFF). Comment rewritten to
+     document that repeated identical lines must never be content-deduped.
+   - app.js: log gate is now just `rawGameText.length > 0` - every message
+     the engine prints (that passes the P1-prompt/EXP/latch filters) is
+     appended; the seq gate still prevents mid-turn double-append.
+
+2) Full Restore on the ACTIVE mon desynced HP and wedged P2. The target
+   modal's active row sent targetPartyIndex: 0 (the active mon's party
+   slot), and P2Bridge_UseItem treated any non-0xFF slot as a bench
+   target: the latch routed Cmd_useitemonopponent (battle_script_commands.c)
+   to &gEnemyParty[0] with usedByAI=FALSE - the party copy - while the
+   active battler (gBattleMons) stayed at damaged HP with item gone.
+   Fixed at THREE layers:
+   - C: P2Bridge_UseItem reclassifies a bench slot that IS
+     gBattlerPartyIndexes[battlerId] back to 0xFF (active), so items
+     always damage the REAL battle copy for the active mon.
+   - app.js: buildTargetRow's active row now sends targetPartyIndex: 0xFF.
+   - The browser default 0xFF stays the authoritative "active" marker.
+
+3) "WAITING FOR P1" forever + opponent re-using the same move (Growl) +
+   P1 getting P2's move choice + refresh stuck at "SYNCING STATE...".
+   Root cause chain: duplicate/zombie browser tabs (page refresh leaves
+   the old tab's WebSocket alive; server.js accepted many sockets) double-
+   delivered every action; the Lua bridge re-applied the second copy into
+   gP2ActionBuffer at the NEXT decision point; battle_main.c's receive
+   paths (B_ACTION_USE_MOVE etc., ~4180-4213/4407-4416) consume the
+   buffer into gChosenActionByBattler/gChosenMoveByBattler, so the stale
+   action auto-played while OpponentP2WaitForAction found waiting=0 and
+   just re-read the SAME buffer - forever. After a browser reload the
+   replayed stale state kept waiting=1 -> controls locked at "SYNCING
+   STATE...", and P1's decisions were answered with P2's stale move.
+   Fixed at FIVE layers:
+   - include/p2_bridge.h P2ActionResponse: NEW o+6 u8 actionSeq (rolling
+     freshness counter; struct 8 bytes). Comment documents the contract.
+   - src/battle_controller_opponent.c OpponentP2WaitForAction: new
+     static EWRAM_DATA volatile u8 sP2ConsumedActionSeq (boots zeroed).
+     If bufferSeq == consumedSeq the answer is STALE - the controller
+     re-arms (P2Bridge_UpdateState + waiting=1 + re-enter the wait) and
+     NEVER auto-plays. Otherwise it records the seq and proceeds. A
+     delayed/stale copy therefore just re-prompts; a fresh browser answer
+     always has a different seq.
+   - mgba_bridge.lua ACTION handler: writes a rolling seq (1..7 loop,
+     never reusing the boot-consumed 0) into ADDR_ACTION+6 via a new
+     actionSeqCounter (initialized 1; controller consumed-marker boots 0,
+     so the first answer always passes).
+   - server.js: authoritative-client policy - the NEWEST browser WebSocket
+     replaces any prior ones (stale tabs get ended and dropped), so only
+     one tab can ever deliver actions.
+   - app.js: no extra client-side lock needed (re-arm + kick cover it).
+
+Symbols changed (verified via nm after build): the new EWRAM static landed
+BEFORE the p2_bridge data in link order, moving ALL FOUR data symbols +4:
+gP2WaitingForInput 0x0203CF64 -> 0x0203CF68, gP2ModeEnabled 0x0203CF65 ->
+0x0203CF69, gP2StateBuffer 0x0203CF68 -> 0x0203CF6C, gP2ActionBuffer
+0x0203D1A4 -> 0x0203D1A8. symbols.json (both trees), Lua SYMBOLS defaults
+and export_symbols.py DEFAULT_SYMBOLS updated to this anti-stale-action
+build. Struct offsets inside P2BattleState are unchanged (only the base
+moved). Cache buster v=18 -> v=19 (app.js).
+
+Build: green, ROM 14933911 (byte-identical; code bytes reused), EWRAM
+250289 (95.48%) - was 250285, IWRAM 30892 (94.27%) - unchanged. Both ROMs
+built; gP2 symbols verified via pokeemerald.map regex.
 =============================================================================

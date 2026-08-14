@@ -1,6 +1,6 @@
 {
-    "gP2WaitingForInput":  "0x0203CF64",
-    "gP2ModeEnabled":  "0x0203CF65",
-    "gP2StateBuffer":  "0x0203CF68",
-    "gP2ActionBuffer":  "0x0203CFA4"
+    "gP2WaitingForInput":  "0x0203CF68",
+    "gP2StateBuffer":  "0x0203CF6C",
+    "gP2ActionBuffer":  "0x0203D1A8",
+    "gP2ModeEnabled":  "0x0203CF69"
 }

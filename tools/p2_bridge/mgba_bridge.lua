@@ -16,14 +16,14 @@ if not mem then
     return
 end
 
--- Default symbol addresses for THIS build (pokeemerald.gba, 2026-08-13).
+-- Default symbol addresses for THIS build (pokeemerald.gba, 2026-08-14).
 -- They are the exact addresses exported from pokeemerald.map by export_symbols.py;
 -- symbols.json in the script directory overrides them if present.
 local SYMBOLS = {
-    gP2WaitingForInput = 0x0203CF64,
-    gP2StateBuffer     = 0x0203CF68,
-    gP2ActionBuffer    = 0x0203CFA4,
-    gP2ModeEnabled     = 0x0203CF65
+    gP2WaitingForInput = 0x0203CF68,
+    gP2StateBuffer     = 0x0203CF6C,
+    gP2ActionBuffer    = 0x0203D1A8,
+    gP2ModeEnabled     = 0x0203CF69
 }
 
 -- Load symbols from symbols.json if present.
@@ -88,7 +88,17 @@ local sock = nil
 local connected = false
 local lineBuffer = ""
 local lastSentTurnState = nil
+local lastMsgSeq = -1
 local connectAttempts = 0
+
+-- Rolling freshness counter written into gP2ActionBuffer.actionSeq (o+6) so
+-- the C controller can tell a fresh answer from a stale/re-delivered buffer.
+-- MUST be declared before parseIncomingLine (Lua locals are lexically scoped
+-- from their declaration onward - a later declaration makes the reference a
+-- nil global and the ACTION handler dies on the first answer).
+-- Counter starts at 1: the controller's EWRAM marker (sP2ConsumedActionSeq)
+-- boots zeroed, so the first answer after load always differs and passes.
+local actionSeqCounter = 0
 
 -- Detect the shape of the mGBA socket.connect binding for this build:
 --   mGBA >= 0.10.2 / master: socket.connect(address, port)            (2 params)
@@ -153,6 +163,35 @@ end
 local function read8(offset) return mem:read8(offset) end
 local function read16(offset) return mem:read16(offset) end
 local function write8(offset, val) mem:write8(offset, val & 0xFF) end
+local function write16(offset, val) mem:write16(offset, val & 0xFFFF) end
+
+-- Read a NUL-terminated status string ("SLP"/"PSN"/"BRN"/"FRZ"/"PAR"/"NONE").
+-- The C bridge writes explicit strings (char[5] fields) so the browser never
+-- interprets raw STATUS1_* bitmasks.
+local function readStatusStr(offset)
+    local chars = {}
+    for i = 0, 4 do
+        local b = read8(offset + i)
+        if b == 0 then break end
+        chars[#chars + 1] = string.char(b)
+    end
+    return table.concat(chars)
+end
+
+-- Map a raw party-member status u16 (STATUS1_* flags) to the same explicit
+-- wire strings the active-mon fields carry (Gen 3 bitmasks from
+-- constants/battle.h: sleep = bits 0-2, PSN 0x8, BRN 0x10, FRZ 0x20,
+-- PAR 0x40, TOX 0x80).
+local function statusToStr(raw)
+    if not raw or raw == 0 then return "NONE" end
+    if raw & 0x07 ~= 0 then return "SLP" end
+    if raw & 0x08 ~= 0 then return "PSN" end
+    if raw & 0x80 ~= 0 then return "PSN" end
+    if raw & 0x10 ~= 0 then return "BRN" end
+    if raw & 0x20 ~= 0 then return "FRZ" end
+    if raw & 0x40 ~= 0 then return "PAR" end
+    return "NONE"
+end
 
 -- Read P2BattleState struct from GBA RAM
 local function readBattleState()
@@ -160,42 +199,111 @@ local function readBattleState()
     local o = ADDR_STATE
 
     state.p2MonIndex       = read8(o + 0)
-    state.p2StatusCond     = read8(o + 1)
-    state.p2MonSpecies     = read16(o + 2)
-    state.p2MonCurrentHP   = read16(o + 4)
-    state.p2MonMaxHP       = read16(o + 6)
+    state.p2StatusCond     = readStatusStr(o + 1)
+    state.p2MonSpecies     = read16(o + 6)
+    state.p2MonCurrentHP   = read16(o + 8)
+    state.p2MonMaxHP       = read16(o + 10)
 
     state.p2Moves = {}
     for i = 0, 3 do
-        state.p2Moves[i + 1] = read16(o + 8 + (i * 2))
+        state.p2Moves[i + 1] = read16(o + 12 + (i * 2))
     end
 
     state.p2PP = {}
     for i = 0, 3 do
-        state.p2PP[i + 1] = read8(o + 16 + i)
+        state.p2PP[i + 1] = read8(o + 20 + i)
     end
 
     state.p2PartySpecies = {}
     for i = 0, 5 do
-        state.p2PartySpecies[i + 1] = read16(o + 44 + (i * 2))
+        state.p2PartySpecies[i + 1] = read16(o + 52 + (i * 2))
     end
 
     state.p2PartyMaxHP = {}
     for i = 0, 5 do
-        state.p2PartyMaxHP[i + 1] = read8(o + 20 + i)
+        state.p2PartyMaxHP[i + 1] = read8(o + 24 + i)
     end
 
     state.p2PartyHP = {}
     for i = 0, 5 do
-        state.p2PartyHP[i + 1] = read16(o + 26 + (i * 2))
+        state.p2PartyHP[i + 1] = read16(o + 30 + (i * 2))
     end
 
-    local p1Sp16 = read16(o + 56)
+    local p1Sp16 = read16(o + 64)
     state.p1MonSpecies     = p1Sp16
-    state.p1MonCurrentHP   = read16(o + 40)
-    state.p1MonMaxHP       = read16(o + 42)
-    state.p1StatusCond     = read8(o + 39)
-    state.p1PartyAlive     = read8(o + 58)
+    state.p1MonCurrentHP   = read16(o + 48)
+    state.p1MonMaxHP       = read16(o + 50)
+    state.p1StatusCond     = readStatusStr(o + 43)
+    state.p1PartyAlive     = read8(o + 66)
+
+    state.turnCount        = read8(o + 67)
+    state.p1Level          = read8(o + 68)
+    state.p2Level          = read8(o + 69)
+    state.p1Gender         = read8(o + 70)
+    state.p2Gender         = read8(o + 71)
+
+    -- lastMessage: 128 raw bytes, sanitized to printable ASCII (control chars -> space)
+    local msgChars = {}
+    for i = 0, 127 do
+        local c = read8(o + 72 + i)
+        if c == 0 then break end
+        if c == 10 or c == 13 then c = 32 end
+        if c >= 32 and c <= 126 then
+            msgChars[#msgChars + 1] = string.char(c)
+        end
+    end
+    state.lastMessage = table.concat(msgChars)
+
+    -- msgSequenceId: u16 at o+200 (bumped by the C bridge per new message)
+    state.msgSequenceId = read16(o + 200)
+
+    -- availableItems: 4x u16 at o+202 - opponent trainer bag (ITEM ids,
+    -- ITEM_NONE = 0 = empty slot), compacted like the engine's own list.
+    state.availableItems = {}
+    for i = 0, 3 do
+        state.availableItems[i + 1] = read16(o + 202 + (i * 2))
+    end
+
+    -- battleEnded: u8 at o+210 - battle-end latch set by the C bridge on the
+    -- final "Player defeated/lost" line or a P2 forfeit; the browser clears
+    -- its log on the 1->0 edge (new battle) and never logs once the latch is
+    -- set.
+    state.battleEnded = read8(o + 210) & 1
+
+    -- partyData: 6 x struct P2PartyMember at o+212 - full party inspection
+    -- data (species/level/gender/HP/status/stats/moveset with PP, base power,
+    -- accuracy and type per move). Slots without a Pokemon carry 0.
+    -- NOTE: the field block is 58 bytes; armcc rounds the struct to 60 bytes,
+    -- so the array stride is 60 (fields stay at the unrounded offsets).
+    -- member.status stays raw on the RAM struct; statusToStr() converts it to
+    -- the explicit wire strings at serialize time.
+    state.partyData = {}
+    local pdBase = o + 212
+    for i = 0, 5 do
+        local bo = pdBase + (i * 60)
+        local m = {}
+        m.species   = read16(bo + 0)
+        m.level     = read8(bo + 2)
+        m.gender    = read8(bo + 3)
+        m.curHP     = read16(bo + 4)
+        m.maxHP     = read16(bo + 6)
+        m.status    = read16(bo + 8)
+        m.stats = {}
+        for s = 0, 5 do m.stats[s + 1] = read16(bo + 10 + (s * 2)) end
+        m.moves = {}
+        for s = 0, 3 do m.moves[s + 1] = read16(bo + 22 + (s * 2)) end
+        m.pp = {}
+        for s = 0, 3 do m.pp[s + 1] = read8(bo + 30 + s) end
+        m.ppMax = {}
+        for s = 0, 3 do m.ppMax[s + 1] = read8(bo + 34 + s) end
+        m.types = {}
+        for s = 0, 3 do m.types[s + 1] = read8(bo + 38 + s) end
+        m.powers = {}
+        for s = 0, 3 do m.powers[s + 1] = read16(bo + 42 + (s * 2)) end
+        m.accuracy = {}
+        for s = 0, 3 do m.accuracy[s + 1] = read16(bo + 50 + (s * 2)) end
+        state.partyData[i + 1] = m
+    end
 
     return state
 end
@@ -207,9 +315,31 @@ local function serializeJSON(state)
     local partySpecArr = "[" .. table.concat(state.p2PartySpecies, ",") .. "]"
     local partyMaxArr = "[" .. table.concat(state.p2PartyMaxHP, ",") .. "]"
     local partyHpArr = "[" .. table.concat(state.p2PartyHP, ",") .. "]"
+    local itemsArr = "[" .. table.concat(state.availableItems, ",") .. "]"
+    local msg = state.lastMessage:gsub('["\\]', " ")
+
+    local pdParts = {}
+    for i = 1, 6 do
+        local m = state.partyData[i]
+        local stats   = "[" .. table.concat(m.stats, ",") .. "]"
+        local moves   = "[" .. table.concat(m.moves, ",") .. "]"
+        local pp      = "[" .. table.concat(m.pp, ",") .. "]"
+        local ppMax   = "[" .. table.concat(m.ppMax, ",") .. "]"
+        local types   = "[" .. table.concat(m.types, ",") .. "]"
+        local powers  = "[" .. table.concat(m.powers, ",") .. "]"
+        local accuracy = "[" .. table.concat(m.accuracy, ",") .. "]"
+        pdParts[i] = string.format(
+            '{"species":%d,"level":%d,"gender":%d,"curHP":%d,"maxHP":%d,"status":"%s","stats":%s,"moves":%s,"pp":%s,"ppMax":%s,"types":%s,"powers":%s,"accuracy":%s}',
+            m.species, m.level, m.gender, m.curHP, m.maxHP, statusToStr(m.status),
+            stats, moves, pp, ppMax, types, powers, accuracy)
+    end
+    local partyDataArr = "[" .. table.concat(pdParts, ",") .. "]"
 
     return string.format(
-        '{"type":"state","waiting":true,"p2MonIndex":%d,"p2StatusCond":%d,"p2MonSpecies":%d,"p2MonCurrentHP":%d,"p2MonMaxHP":%d,"p2Moves":%s,"p2PP":%s,"p2PartySpecies":%s,"p2PartyMaxHP":%s,"p2PartyHP":%s,"p1MonSpecies":%d,"p1StatusCond":%d,"p1MonCurrentHP":%d,"p1MonMaxHP":%d,"p1PartyAlive":%d}',
+        '{"type":"state","waiting":%d,"msgSequenceId":%d,"battleEnded":%d,"p2MonIndex":%d,"p2StatusCond":"%s","p2MonSpecies":%d,"p2MonCurrentHP":%d,"p2MonMaxHP":%d,"p2Moves":%s,"p2PP":%s,"p2PartySpecies":%s,"p2PartyMaxHP":%s,"p2PartyHP":%s,"p1MonSpecies":%d,"p1StatusCond":"%s","p1MonCurrentHP":%d,"p1MonMaxHP":%d,"p1PartyAlive":%d,"turnCount":%d,"p1Level":%d,"p2Level":%d,"p1Gender":%d,"p2Gender":%d,"availableItems":%s,"partyData":%s,"lastMessage":"%s"}',
+        state.waiting,
+        state.msgSequenceId,
+        state.battleEnded,
         state.p2MonIndex,
         state.p2StatusCond,
         state.p2MonSpecies,
@@ -224,29 +354,74 @@ local function serializeJSON(state)
         state.p1StatusCond,
         state.p1MonCurrentHP,
         state.p1MonMaxHP,
-        state.p1PartyAlive
+        state.p1PartyAlive,
+        state.turnCount,
+        state.p1Level,
+        state.p2Level,
+        state.p1Gender,
+        state.p2Gender,
+        itemsArr,
+        partyDataArr,
+        msg
     )
 end
 
 -- Handle incoming commands from server/browser
 local function parseIncomingLine(line)
     console:log("P2 Bridge Lua Received: " .. line)
-    
-    -- Extract actionType and actionIndex
+
+    -- Poll request (sent when a browser connects): re-broadcast the CURRENT
+    -- state on the next frame so the browser gets a fresh, non-replayed
+    -- snapshot instead of trusting a stale cached one.
+    if line:find('"type"%s*:%s*"poll"') then
+        lastSentTurnState = nil
+        console:log("P2 Bridge Lua: poll received - will re-broadcast current state")
+        return
+    end
+
+    -- Extract action fields (targetPartyIndex defaults to 0xFF = active mon,
+    -- itemId defaults to 0 = trust the bag slot index)
     local actType = line:match('"actionType"%s*:%s*(%d+)')
     local actIdx  = line:match('"actionIndex"%s*:%s*(%d+)')
+    local actTgt  = line:match('"targetPartyIndex"%s*:%s*(%d+)')
+    local actItem = line:match('"itemId"%s*:%s*(%d+)')
 
     if actType and actIdx then
         local aType = tonumber(actType)
         local aIdx  = tonumber(actIdx)
+        local aTgt  = (actTgt and tonumber(actTgt)) or 0xFF
+        local aItem = (actItem and tonumber(actItem)) or 0
 
-        -- Write action into gP2ActionBuffer
-        write8(ADDR_ACTION + 0, aType)
-        write8(ADDR_ACTION + 1, aIdx)
+        -- Report to the SERVER (not just the mGBA console) so failures are
+        -- visible in the server log: the console is a separate window and
+        -- silent when unattended.
+        local function reportToServer(jsonLine)
+            if sock and connected then
+                pcall(sock.send, sock, jsonLine .. "\n")
+            end
+        end
 
-        -- Clear gP2WaitingForInput to resume GBA logic
-        write8(ADDR_WAITING, 0)
-        console:log(string.format("P2 Action Applied to GBA RAM: type=%d, index=%d. Set waiting=0.", aType, aIdx))
+        -- pcall-protect the RAM writes: if ANYTHING here errors (bad
+        -- address, wrong memory domain, nil value), the game would freeze
+        -- forever at waiting=1 with no trace - instead surface the error.
+        local okApply, errApply = pcall(function()
+            local actSeq = ((tonumber(actionSeqCounter) or 0) + 1) & 0xFF
+            actionSeqCounter = actSeq
+            write8(ADDR_ACTION + 0, aType)
+            write8(ADDR_ACTION + 1, aIdx)
+            write8(ADDR_ACTION + 2, aTgt)
+            write16(ADDR_ACTION + 4, aItem)
+            write8(ADDR_ACTION + 6, actSeq)
+
+            -- Clear gP2WaitingForInput to resume GBA logic
+            write8(ADDR_WAITING, 0)
+            console:log(string.format("P2 Action Applied to GBA RAM: type=%d, index=%d, target=%d, itemId=%d, seq=%d. Set waiting=0.", aType, aIdx, aTgt, aItem, actSeq))
+            reportToServer(string.format('{"type":"actionApplied","seq":%d,"waiting":0}', actSeq))
+        end)
+        if not okApply then
+            console:error("P2 Bridge Lua ACTION ERROR: " .. tostring(errApply))
+            reportToServer('{"type":"luaError","error":"' .. tostring(errApply):gsub('["\\]', ' ') .. '"}')
+        end
         lastSentTurnState = nil
     end
 end
@@ -301,19 +476,24 @@ local function frameLoop()
         end
     end
 
-    -- Check if GBA is waiting for P2 input
+    -- Event-driven broadcast: send when the GBA is waiting for P2 input
+    -- (decision point) OR when a new battle message was captured mid-turn
+    -- (msgSequenceId bumped by the C bridge). Identical payloads are still
+    -- suppressed, so repeated polls never flood the log.
     local isWaiting = read8(ADDR_WAITING)
-    if isWaiting == 1 then
-        framesNoSignal = 0
-        local dump = {}
-        for i = 0, 58 do
-            dump[i + 1] = string.format("%02X", read8(ADDR_STATE + i))
+    local curSeq = read16(ADDR_STATE + 200)
+    local seqChanged = curSeq ~= lastMsgSeq
+
+    if isWaiting == 1 or seqChanged then
+        if isWaiting == 1 then
+            framesNoSignal = 0
         end
-        console:log("P2 Bridge DEBUG state bytes: " .. table.concat(dump, " "))
+        lastMsgSeq = curSeq
         local state = readBattleState()
+        state.waiting = isWaiting
         local jsonPayload = serializeJSON(state)
 
-        -- Send state payload when state changes or initial turn wait
+        -- Send state payload when it changed
         if jsonPayload ~= lastSentTurnState then
             lastSentTurnState = jsonPayload
             local okSend = pcall(sock.send, sock, jsonPayload .. "\n")

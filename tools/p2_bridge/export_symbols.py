@@ -17,12 +17,12 @@ SYMBOLS_TO_FIND = [
     "gP2ModeEnabled"
 ]
 
-# Fallback default addresses in EWRAM (from the 2026-08-13 build; update after rebuilding)
+# Fallback default addresses in EWRAM (from the 2026-08-14 anti-stale-action build; update after rebuilding)
 DEFAULT_SYMBOLS = {
-    "gP2WaitingForInput": "0x0203CF64",
-    "gP2StateBuffer": "0x0203CF68",
-    "gP2ActionBuffer": "0x0203CFA4",
-    "gP2ModeEnabled": "0x0203CF65"
+    "gP2WaitingForInput": "0x0203CF68",
+    "gP2StateBuffer": "0x0203CF6C",
+    "gP2ActionBuffer": "0x0203D1A8",
+    "gP2ModeEnabled": "0x0203CF69"
 }
 
 def parse_map_file(map_path):

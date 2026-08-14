@@ -3,126 +3,165 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pokeemerald 2P Mod - Opponent POV</title>
-    <link rel="stylesheet" href="style.css?v=2">
+    <title>P2 Mod - Opponent POV Battle</title>
+    <link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
     <div id="app">
         <!-- Top Status Bar -->
-        <header class="header">
-            <div class="logo">
-                <span class="p2-badge">P2</span>
-                <span class="title">PLAYER 2 OPPONENT POV</span>
-            </div>
-            <div id="connection-status" class="status-indicator disconnected">
-                <span class="dot"></span>
-                <span id="status-text">DISCONNECTED</span>
-            </div>
+        <header class="topbar">
+            <span class="logo"><span class="p2-badge">P2</span> OPPONENT POV</span>
+            <span id="conn" class="conn disconnected"><span class="dot"></span><span id="status-text">DISCONNECTED</span></span>
         </header>
 
-        <!-- Waiting Banner -->
-        <div id="turn-banner" class="banner waiting">
-            <span id="banner-text">WAITING FOR GAME TO START BATTLE...</span>
-        </div>
-
-        <!-- Main Battle Screen -->
-        <main class="battle-container">
-
-            <!-- Player 1 (Top Field - Hero / Opponent from P2 view) -->
-            <div class="field-row p1-field">
-                <div class="hud-box p1-hud">
-                    <div class="mon-header">
-                        <span id="p1-mon-name" class="mon-name">Torchic</span>
-                        <span id="p1-status" class="status-badge"></span>
+        <div class="layout">
+            <!-- Left: Battle Arena + Controls -->
+            <main class="arena-wrap">
+                <div class="arena">
+                    <!-- P1 Platform (Top Right) -->
+                    <div class="platform-wrapper p1-platform">
+                        <div class="battle-base"></div>
+                        <img id="p1-sprite" class="pokemon-sprite" alt="P1">
                     </div>
-                    <div class="hp-bar-container">
-                        <div id="p1-hp-bar" class="hp-bar-fill" style="width: 100%;"></div>
+
+                    <!-- P2 Platform (Bottom Left) -->
+                    <div class="platform-wrapper p2-platform">
+                        <div class="battle-base"></div>
+                        <img id="p2-sprite" class="pokemon-sprite" alt="P2">
                     </div>
-                    <div class="hp-text">
-                        <span id="p1-hp-text">22/22</span>
+
+                    <!-- P1 (Main Player) info card - top left -->
+                    <div class="info-box enemy-box p1-card">
+                        <div class="info-top">
+                            <span id="p1-name" class="mon-name">-</span>
+                            <span class="lvl-tag">Lv<span id="p1-level">-</span></span>
+                            <span id="p1-gender" class="gender"></span>
+                            <span id="p1-status" class="status-badge"></span>
+                        </div>
+                        <div class="hp-wrap">
+                            <div class="hp-bar"><div id="p1-hp-bar" class="hp-fill"></div></div>
+                        </div>
+                        <div class="info-bottom"><span class="hp-note">HP Hidden</span></div>
+                    </div>
+
+                    <!-- P2 (Your active mon) info card - bottom right -->
+                    <div class="info-box player-box p2-card">
+                        <div class="info-top">
+                            <span id="p2-name" class="mon-name">-</span>
+                            <span class="lvl-tag">Lv<span id="p2-level">-</span></span>
+                            <span id="p2-gender" class="gender"></span>
+                            <span id="p2-status" class="status-badge"></span>
+                        </div>
+                        <div class="hp-wrap">
+                            <div class="hp-bar"><div id="p2-hp-bar" class="hp-fill"></div></div>
+                            <span id="p2-hp-text" class="hp-num">-/-</span>
+                        </div>
+                        <div class="info-bottom"></div>
                     </div>
                 </div>
-                <div class="sprite-box p1-sprite-box">
-                    <img id="p1-sprite" src="https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/255.png" alt="P1 Mon" class="mon-sprite">
-                </div>
-            </div>
 
-            <!-- Player 2 (Bottom Field - Active P2 Pokémon) -->
-            <div class="field-row p2-field">
-                <div class="sprite-box p2-sprite-box">
-                    <img id="p2-sprite" src="https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/back/252.png" alt="P2 Mon" class="mon-sprite">
-                </div>
-                <div class="hud-box p2-hud">
-                    <div class="mon-header">
-                        <span id="p2-mon-name" class="mon-name">Treecko</span>
-                        <span id="p2-status" class="status-badge"></span>
+                <!-- Turn Banner -->
+                <div id="turn-banner" class="turn-banner waiting">Waiting for P1...</div>
+
+                <!-- Bottom Action Bar -->
+                <div id="controls-section" class="action-bar disabled">
+                    <div class="move-grid" id="move-grid">
+                        <button class="move-btn" data-slot="0">
+                            <span class="move-name">---</span>
+                            <span class="move-type"></span>
+                            <span class="move-pp">PP -</span>
+                        </button>
+                        <button class="move-btn" data-slot="1">
+                            <span class="move-name">---</span>
+                            <span class="move-type"></span>
+                            <span class="move-pp">PP -</span>
+                        </button>
+                        <button class="move-btn" data-slot="2">
+                            <span class="move-name">---</span>
+                            <span class="move-type"></span>
+                            <span class="move-pp">PP -</span>
+                        </button>
+                        <button class="move-btn" data-slot="3">
+                            <span class="move-name">---</span>
+                            <span class="move-type"></span>
+                            <span class="move-pp">PP -</span>
+                        </button>
                     </div>
-                    <div class="hp-bar-container">
-                        <div id="p2-hp-bar" class="hp-bar-fill" style="width: 100%;"></div>
+                    <div class="action-row">
+                        <button id="party-toggle" class="party-btn">SWITCH POKEMON</button>
+                        <button id="bag-toggle" class="party-btn">OPEN BAG</button>
+                        <button id="forfeit-btn" class="party-btn forfeit-btn">FORFEIT</button>
                     </div>
-                    <div class="hp-text">
-                        <span id="p2-hp-text">20/20</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Control Action Panel -->
-            <div id="controls-section" class="controls-section disabled">
-                <div class="controls-header">
-                    <span>SELECT P2 ACTION:</span>
-                    <button id="toggle-party-btn" class="party-btn">SWITCH POKÉMON</button>
                 </div>
 
-                <!-- Move Grid -->
-                <div id="move-grid" class="move-grid">
-                    <button class="move-btn" data-slot="0">
-                        <span class="move-name">---</span>
-                        <span class="move-info">PP -/-</span>
-                    </button>
-                    <button class="move-btn" data-slot="1">
-                        <span class="move-name">---</span>
-                        <span class="move-info">PP -/-</span>
-                    </button>
-                    <button class="move-btn" data-slot="2">
-                        <span class="move-name">---</span>
-                        <span class="move-info">PP -/-</span>
-                    </button>
-                    <button class="move-btn" data-slot="3">
-                        <span class="move-name">---</span>
-                        <span class="move-info">PP -/-</span>
-                    </button>
+                <!-- Party Switch Drawer -->
+                <div id="party-drawer" class="party-drawer hidden">
+                    <div id="party-grid" class="party-drawer-grid"></div>
                 </div>
 
-                <!-- Party Tray: remaining Pokemon counts for both sides -->
-                <div class="party-tray">
-                    <div class="party-tray-item">
+                <!-- Bag Drawer -->
+                <div id="bag-drawer" class="bag-drawer hidden">
+                    <div id="bag-grid" class="bag-grid"></div>
+                </div>
+
+                <!-- Remaining Pokemon tray -->
+                <div class="tray">
+                    <div class="tray-item">
                         <span class="tray-label">OPPONENT (P1)</span>
                         <span id="p1-balls" class="ball-row"></span>
                     </div>
-                    <div class="party-tray-item">
+                    <div class="tray-item">
                         <span class="tray-label">YOU (P2)</span>
                         <span id="p2-balls" class="ball-row"></span>
                     </div>
                 </div>
-            </div>
+            </main>
 
-        </main>
-
-        <!-- Party Switch Overlay Modal -->
-        <div id="party-modal" class="modal hidden">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h2>SELECT P2 POKÉMON TO SWITCH IN</h2>
-                    <button id="close-party-btn" class="close-btn">&times;</button>
-                </div>
-                <div id="party-grid" class="party-grid">
-                    <!-- Party Slots (1-6) populated dynamically -->
-                </div>
-            </div>
+            <!-- Right: Showdown-Style Event Log -->
+            <aside class="log-panel">
+                <div class="log-head">BATTLE LOG</div>
+                <div id="log-feed" class="log-feed"></div>
+            </aside>
         </div>
-
     </div>
 
-    <script src="app.js?v=3"></script>
+    <!-- Forfeit confirmation modal -->
+    <div id="forfeit-modal" class="modal-overlay hidden">
+        <div class="modal-content">
+            <h3>Forfeit Battle?</h3>
+            <p>Are you sure you want to forfeit? Player 1 will instantly claim victory.</p>
+            <div class="modal-actions">
+                <button id="btn-cancel-forfeit" class="btn-secondary">Cancel</button>
+                <button id="btn-confirm-forfeit" class="btn-danger">Yes, Forfeit</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Item target selection modal -->
+    <div id="target-select-modal" class="modal-overlay hidden">
+        <div class="modal-content target-modal-content">
+            <h3 id="target-modal-title">Use item on...</h3>
+            <div id="target-modal-item" class="target-modal-item"></div>
+            <div id="target-select-list" class="target-select-list"></div>
+            <div class="modal-actions">
+                <button id="btn-cancel-target" class="btn-secondary">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Pokemon inspection modal -->
+    <div id="pokemon-info-modal" class="modal-overlay hidden">
+        <div class="modal-content info-modal-content">
+            <div id="pokemon-info-body"></div>
+            <div class="modal-actions">
+                <button id="btn-close-pokemon-info" class="btn-secondary">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Move hover tooltip -->
+    <div id="move-tooltip" class="move-tooltip hidden"></div>
+
+    <script src="app.js?v=19"></script>
 </body>
 </html>
