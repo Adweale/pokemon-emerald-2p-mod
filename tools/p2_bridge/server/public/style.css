@@ -142,10 +142,28 @@ body {
     left: 8%;
 }
 
+/* P1 second active mon (double battles): below the first P1 card */
+.p1-card2 {
+    top: 24%;
+    left: 8%;
+}
+
 /* P2 HP Bar (Treecko): bottom-right of the field */
 .p2-card {
     bottom: 25%;
     right: 18%;
+}
+
+/* P2 second active mon (double battles): left of the first P2 card */
+.p2-card2 {
+    bottom: 25%;
+    right: 2%;
+}
+
+/* Glow accent: the card pair currently being decided on in double battles */
+.info-box.deciding {
+    box-shadow: 0 0 10px 2px rgba(56, 189, 248, 0.55);
+    border-color: #38bdf8;
 }
 
 .info-box .info-top {

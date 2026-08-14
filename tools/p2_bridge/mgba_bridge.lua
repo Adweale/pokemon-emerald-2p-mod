@@ -16,13 +16,13 @@ if not mem then
     return
 end
 
--- Default symbol addresses for THIS build (pokeemerald.gba, 2026-08-14).
+-- Default symbol addresses for THIS build (pokeemerald.gba, 2026-08-14 doubles build).
 -- They are the exact addresses exported from pokeemerald.map by export_symbols.py;
 -- symbols.json in the script directory overrides them if present.
 local SYMBOLS = {
     gP2WaitingForInput = 0x0203CF68,
     gP2StateBuffer     = 0x0203CF6C,
-    gP2ActionBuffer    = 0x0203D1A8,
+    gP2ActionBuffer    = 0x0203D1D8,
     gP2ModeEnabled     = 0x0203CF69
 }
 
@@ -270,6 +270,39 @@ local function readBattleState()
     -- set.
     state.battleEnded = read8(o + 210) & 1
 
+    -- Double battle flags + second-active-mon blocks (o+212..o+258).
+    -- The mon1 blocks above always describe the WAITING battler; the mon2
+    -- blocks carry the partner on each side (0xFF/0/zeroed in singles).
+    state.isDoubleBattle = read8(o + 212)
+    state.forceSwitch    = read8(o + 213) & 1
+    state.p2MonIndex2    = read8(o + 214)
+
+    state.p2StatusCond2  = readStatusStr(o + 215)
+    state.p2MonSpecies2  = read16(o + 222)
+    state.p2MonCurrentHP2 = read16(o + 224)
+    state.p2MonMaxHP2    = read16(o + 226)
+
+    state.p2Moves2 = {}
+    for i = 0, 3 do
+        state.p2Moves2[i + 1] = read16(o + 228 + (i * 2))
+    end
+
+    state.p2PP2 = {}
+    for i = 0, 3 do
+        state.p2PP2[i + 1] = read8(o + 236 + i)
+    end
+
+    state.p2Level2        = read8(o + 240)
+    state.p2Gender2       = read8(o + 241)
+    state.p1MonSpecies2   = read16(o + 242)
+    state.p1MonCurrentHP2 = read16(o + 244)
+    state.p1MonMaxHP2     = read16(o + 246)
+    state.p1StatusCond2   = readStatusStr(o + 248)
+    state.p1Level2        = read8(o + 255)
+    state.p1Gender2       = read8(o + 256)
+    state.p1BattlerId     = read8(o + 257)
+    state.p1BattlerId2    = read8(o + 258)
+
     -- partyData: 6 x struct P2PartyMember at o+212 - full party inspection
     -- data (species/level/gender/HP/status/stats/moveset with PP, base power,
     -- accuracy and type per move). Slots without a Pokemon carry 0.
@@ -316,6 +349,8 @@ local function serializeJSON(state)
     local partyMaxArr = "[" .. table.concat(state.p2PartyMaxHP, ",") .. "]"
     local partyHpArr = "[" .. table.concat(state.p2PartyHP, ",") .. "]"
     local itemsArr = "[" .. table.concat(state.availableItems, ",") .. "]"
+    local moves2Arr = "[" .. table.concat(state.p2Moves2, ",") .. "]"
+    local pp2Arr = "[" .. table.concat(state.p2PP2, ",") .. "]"
     local msg = state.lastMessage:gsub('["\\]', " ")
 
     local pdParts = {}
@@ -336,30 +371,49 @@ local function serializeJSON(state)
     local partyDataArr = "[" .. table.concat(pdParts, ",") .. "]"
 
     return string.format(
-        '{"type":"state","waiting":%d,"msgSequenceId":%d,"battleEnded":%d,"p2MonIndex":%d,"p2StatusCond":"%s","p2MonSpecies":%d,"p2MonCurrentHP":%d,"p2MonMaxHP":%d,"p2Moves":%s,"p2PP":%s,"p2PartySpecies":%s,"p2PartyMaxHP":%s,"p2PartyHP":%s,"p1MonSpecies":%d,"p1StatusCond":"%s","p1MonCurrentHP":%d,"p1MonMaxHP":%d,"p1PartyAlive":%d,"turnCount":%d,"p1Level":%d,"p2Level":%d,"p1Gender":%d,"p2Gender":%d,"availableItems":%s,"partyData":%s,"lastMessage":"%s"}',
+        '{"type":"state","waiting":%d,"msgSequenceId":%d,"battleEnded":%d,"isDoubleBattle":%d,"forceSwitch":%d,"p2MonIndex":%d,"p2MonIndex2":%d,"p2StatusCond":"%s","p2StatusCond2":"%s","p2MonSpecies":%d,"p2MonSpecies2":%d,"p2MonCurrentHP":%d,"p2MonMaxHP":%d,"p2MonCurrentHP2":%d,"p2MonMaxHP2":%d,"p2Moves":%s,"p2Moves2":%s,"p2PP":%s,"p2PP2":%s,"p2PartySpecies":%s,"p2PartyMaxHP":%s,"p2PartyHP":%s,"p1MonSpecies":%d,"p1MonSpecies2":%d,"p1StatusCond":"%s","p1StatusCond2":"%s","p1MonCurrentHP":%d,"p1MonMaxHP":%d,"p1MonCurrentHP2":%d,"p1MonMaxHP2":%d,"p1PartyAlive":%d,"turnCount":%d,"p1Level":%d,"p2Level":%d,"p2Level2":%d,"p1Gender":%d,"p2Gender":%d,"p2Gender2":%d,"p1Level2":%d,"p1Gender2":%d,"p1BattlerId":%d,"p1BattlerId2":%d,"availableItems":%s,"partyData":%s,"lastMessage":"%s"}',
         state.waiting,
         state.msgSequenceId,
         state.battleEnded,
+        state.isDoubleBattle,
+        state.forceSwitch,
         state.p2MonIndex,
+        state.p2MonIndex2,
         state.p2StatusCond,
+        state.p2StatusCond2,
         state.p2MonSpecies,
+        state.p2MonSpecies2,
         state.p2MonCurrentHP,
         state.p2MonMaxHP,
+        state.p2MonCurrentHP2,
+        state.p2MonMaxHP2,
         movesArr,
+        moves2Arr,
         ppArr,
+        pp2Arr,
         partySpecArr,
         partyMaxArr,
         partyHpArr,
         state.p1MonSpecies,
+        state.p1MonSpecies2,
         state.p1StatusCond,
+        state.p1StatusCond2,
         state.p1MonCurrentHP,
         state.p1MonMaxHP,
+        state.p1MonCurrentHP2,
+        state.p1MonMaxHP2,
         state.p1PartyAlive,
         state.turnCount,
         state.p1Level,
         state.p2Level,
+        state.p2Level2,
         state.p1Gender,
         state.p2Gender,
+        state.p2Gender2,
+        state.p1Level2,
+        state.p1Gender2,
+        state.p1BattlerId,
+        state.p1BattlerId2,
         itemsArr,
         partyDataArr,
         msg
@@ -380,17 +434,20 @@ local function parseIncomingLine(line)
     end
 
     -- Extract action fields (targetPartyIndex defaults to 0xFF = active mon,
-    -- itemId defaults to 0 = trust the bag slot index)
+    -- itemId defaults to 0 = trust the bag slot index; moveTarget defaults to
+    -- 0xFF = auto target in double battles)
     local actType = line:match('"actionType"%s*:%s*(%d+)')
     local actIdx  = line:match('"actionIndex"%s*:%s*(%d+)')
     local actTgt  = line:match('"targetPartyIndex"%s*:%s*(%d+)')
     local actItem = line:match('"itemId"%s*:%s*(%d+)')
+    local actTgt2 = line:match('"moveTarget"%s*:%s*(%d+)')
 
     if actType and actIdx then
         local aType = tonumber(actType)
         local aIdx  = tonumber(actIdx)
         local aTgt  = (actTgt and tonumber(actTgt)) or 0xFF
         local aItem = (actItem and tonumber(actItem)) or 0
+        local aTgt2 = (actTgt2 and tonumber(actTgt2)) or 0xFF
 
         -- Report to the SERVER (not just the mGBA console) so failures are
         -- visible in the server log: the console is a separate window and
@@ -410,12 +467,13 @@ local function parseIncomingLine(line)
             write8(ADDR_ACTION + 0, aType)
             write8(ADDR_ACTION + 1, aIdx)
             write8(ADDR_ACTION + 2, aTgt)
+            write8(ADDR_ACTION + 3, aTgt2)
             write16(ADDR_ACTION + 4, aItem)
             write8(ADDR_ACTION + 6, actSeq)
 
             -- Clear gP2WaitingForInput to resume GBA logic
             write8(ADDR_WAITING, 0)
-            console:log(string.format("P2 Action Applied to GBA RAM: type=%d, index=%d, target=%d, itemId=%d, seq=%d. Set waiting=0.", aType, aIdx, aTgt, aItem, actSeq))
+            console:log(string.format("P2 Action Applied to GBA RAM: type=%d, index=%d, target=%d, moveTarget=%d, itemId=%d, seq=%d. Set waiting=0.", aType, aIdx, aTgt, aTgt2, aItem, actSeq))
             reportToServer(string.format('{"type":"actionApplied","seq":%d,"waiting":0}', actSeq))
         end)
         if not okApply then

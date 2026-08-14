@@ -518,3 +518,103 @@ Build: green, ROM 14933911 (byte-identical; code bytes reused), EWRAM
 250289 (95.48%) - was 250285, IWRAM 30892 (94.27%) - unchanged. Both ROMs
 built; gP2 symbols verified via pokeemerald.map regex.
 =============================================================================
+
+=============================================================================
+BUILD 2026-08-14 (afternoon): Forced switch, double battles, bag duplicates
+=============================================================================
+
+THREE new capabilities on top of the anti-stale-action build:
+
+1. FORCED SWITCH (fainted / forced-out mon):
+   - src/battle_controller_opponent.c OpponentHandleChoosePokemon: new P2
+     branch at the TOP - when AI_monToSwitchIntoId == PARTY_SIZE (forced
+     switch: active mon fainted or was forced out; AI would silently pick
+     via GetMostSuitableMonToSwitchInto) AND gP2ModeEnabled, the controller
+     publishes state, sets gP2StateBuffer.forceSwitch = 1, gP2WaitingForInput
+     = 1 and enters the new OpponentP2WaitForSwitch. The voluntary-switch
+     path (browser SWITCH action) ALSO routes through this handler, but with
+     AI_monToSwitchIntoId already set to the chosen slot, so it falls
+     through to vanilla and emits that slot - unchanged behavior.
+- NEW static OpponentP2WaitForSwitch: same freshness guard as
+     WaitForAction (shared sP2ConsumedActionSeq - a stale/consumed answer
+     re-arms the prompt) plus an actionType != P2_ACTION_SWITCH re-prompt.
+     Validates the replacement (slot < PARTY_SIZE, HP > 0, and not on the
+     field: the fainted battler in singles, BOTH active slots in doubles,
+     mirroring the vanilla AI search bounds); invalid -> re-prompt, never
+     a soft-lock. Valid -> clears forceSwitch, writes
+     AI_monToSwitchIntoId/monToSwitchIntoId and emits
+     BtlController_EmitChosenMonReturnValue(slot).
+   - include/p2_bridge.h: u8 forceSwitch at o+213 (1 = replacement needed);
+     reset by P2Bridge_Init.
+   - app.js: waiting + forceSwitch -> banner "YOUR POKEMON FAINTED -
+     SWITCH!", controls locked (moves/bag/forfeit disabled), party drawer
+     auto-opened with a replacement banner; living non-active cards send
+     sendAction(1, slot).
+
+2. DOUBLE BATTLES (two mons per side):
+   - include/p2_bridge.h P2BattleState grew 572 -> 620 bytes. New fields:
+     o+212 u8 isDoubleBattle; o+213 u8 forceSwitch; o+214 u8 p2MonIndex2
+     (partner party slot, 0xFF = singles); o+215 char p2StatusCond2[7];
+     o+222 u16 p2MonSpecies2; o+224/226 u16 p2MonCurrentHP2/p2MonMaxHP2;
+     o+228 u16 p2Moves2[4]; o+236 u8 p2PP2[4]; o+240 u8 p2Level2;
+     o+241 u8 p2Gender2; o+242 u16 p1MonSpecies2; o+244/246 u16
+     p1MonCurrentHP2/p1MonMaxHP2; o+248 char p1StatusCond2[7]; o+255 u8
+     p1Level2; o+256 u8 p1Gender2; o+257 u8 p1BattlerId (player battler id
+     0/2 facing the WAITING P2 mon); o+258 u8 p1BattlerId2; partyData base
+     o+212 -> o+260 (stride still 60). P2ActionResponse: the pad byte at
+     o+3 became u8 moveTarget (0/2 = P1 left/right; 0xFF = auto).
+   - Design rule: the mon1 blocks ALWAYS describe the WAITING battler (the
+     one the browser is deciding for); the mon2 blocks are the PARTNERS on
+     each side. So the move grid needs no per-mon switching logic - it
+     always shows the waiting mon's moves; the second cards are pure
+     display.
+   - src/p2_bridge.c P2Bridge_UpdateState: after the existing fill, when
+     BATTLE_TYPE_DOUBLE, the partner battlers are resolved via
+     GetBattlerAtPosition (OPPONENT_LEFT/RIGHT, PLAYER_LEFT/RIGHT) and the
+     mon2 blocks are filled (species via P2Bridge_NationalSpecies, status
+     string via P2Bridge_GetStatusString, gender via
+     GetGenderFromSpeciesAndPersonality, moves/PP from gBattleMons). In
+     singles everything is zeroed/p2MonIndex2=0xFF/p1BattlerId=0xFF.
+   - src/battle_controller_opponent.c OpponentP2WaitForMove: NEW branch -
+     when BATTLE_TYPE_DOUBLE and gP2ActionBuffer.moveTarget <= 3, not
+     absent (gAbsentBattlerFlags/gBitTable) and on the PLAYER side
+     (GetBattlerSide == B_SIDE_PLAYER), gBattlerTarget = moveTarget;
+     otherwise falls back to the vanilla self/player-left logic. The
+     engine prompts each battler sequentially (single gP2WaitingForInput
+     flag is fine), so a double turn is 4 browser clicks (action+move per
+     mon) - two-click-per-move is structural, not a bug.
+   - mgba_bridge.lua: serializes all new fields (isDoubleBattle,
+     forceSwitch, p2MonIndex2, both status strings, species/HP/moves/PP/
+     level/gender blocks, p1BattlerId/p1BattlerId2); ACTION handler parses
+     "moveTarget" (default 0xFF) and writes ADDR_ACTION + 3.
+   - app.js: second P1/P2 info cards (renderSecondCards, hidden in singles,
+     glow .deciding on the waiting pair); party drawer marks BOTH active
+     slots (p2MonIndex AND p2MonIndex2) as IN BATTLE; move click goes
+     through showMoveTargetChooser - singles fire immediately, doubles
+     show a target modal listing the two P1 battlers (p1BattlerId /
+     p1BattlerId2 with their blocks, labeled P1 LEFT/RIGHT, living only;
+     a single living target auto-fires); sendAction passes moveTarget.
+   - index.html: p1-card2/p2-card2 markup + move-target modal; style.css:
+     .p1-card2/.p2-card2 positions + .info-box.deciding glow.
+
+3. BAG DUPLICATE ITEMS:
+   - app.js renderBag: the click handler resolved the slot via
+     items.indexOf(id) on the DEDUPED filtered list, so a duplicate item
+     card always mapped to slot 0 - after slot 0 was consumed by the C
+     bridge, every copy resolved to the empty slot and the C cross-check
+     rejected the action ("never sends"). Fixed to
+     state.availableItems.indexOf(id) on the RAW array + an itemSlot < 0
+     guard. The C side (P2Bridge_UseItem cross-check) already resolved
+     item ids against the raw compacted list, so it was always correct.
+
+Symbols changed: P2BattleState grew 572 -> 620 bytes, moving
+gP2ActionBuffer 0x0203D1A8 -> 0x0203D1D8 (+48). gP2WaitingForInput
+0x0203CF68, gP2ModeEnabled 0x0203CF69 and gP2StateBuffer 0x0203CF6C are
+UNCHANGED (struct starts before the growth). symbols.json (both trees),
+Lua SYMBOLS defaults and export_symbols.py DEFAULT_SYMBOLS updated.
+Cache buster v=19 -> v=20 (app.js + index.html).
+
+Build: green. Main: ROM 14934535, EWRAM 250337 (95.50%), IWRAM 30892
+(94.27%). Modern: ROM 13300548, EWRAM 250348, IWRAM 30416. gP2 symbols
+verified via pokeemerald.map regex.
+=============================================================================

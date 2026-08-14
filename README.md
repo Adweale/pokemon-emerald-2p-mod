@@ -131,7 +131,7 @@ Expected (2026-08-14 build):
 0x0203cf68                gP2WaitingForInput
 0x0203cf69                gP2ModeEnabled
 0x0203cf6c                gP2StateBuffer
-0x0203d1a8                gP2ActionBuffer
+0x0203d1d8                gP2ActionBuffer
 ```
 
 If any address moved (adding/removing fields in `p2_bridge.h` shifts them), update all
@@ -154,7 +154,7 @@ Then copy the updated files into the pokeemerald tree if you keep a synced copy 
    - `P2 Bridge Lua script loaded successfully.`
    - `P2 Bridge Lua: Connected to server at 127.0.0.1:8080` (once the server is up)
 
-If you see `gP2ActionBuffer -> 0x0203D1A4` instead of `0x0203D1A8` in the console, a
+If you see `gP2ActionBuffer -> 0x0203D1D8` in the console, a
 stale `symbols.json` in the script's folder is overriding the defaults - delete it.
 
 ### 6. Start the relay server and web UI
@@ -190,11 +190,18 @@ second until it connects.
 
 - **Moves take two clicks** (engine behavior, not a bug): the first click answers the
   "choose action" prompt, the browser re-locks and then unlocks again for the "choose
-  move" prompt - click the same move once more and the battle proceeds.
+  move" prompt - click the same move once more and the battle proceeds. In **double
+  battles** each of your two mons is prompted in turn, so a full double turn is four
+  clicks; move clicks open a target chooser (P1 LEFT / P1 RIGHT - a single living
+  target fires immediately).
+- **Fainted / forced-out mon**: the party drawer opens automatically with
+  "YOUR POKEMON FAINTED - CHOOSE A REPLACEMENT" - pick any living member; moves, bag
+  and forfeit are locked until you do.
 - **Bag items**: opening the bag shows the opponent trainer's live bag. Heal/cure/revive/
   PP items open a target selector (active mon first, then bench members; invalid targets
   are greyed out). Everything else (X items, Guard Spec, Rare Candy) is used directly on
-  the active mon.
+  the active mon. Duplicate items (e.g. 2x Full Restore) each resolve to their first
+  live bag slot, so every copy works until it is consumed.
 - **Party drawer** (`ℹ` button): full stats, HP, moves with type/power/accuracy/PP.
 - **Forfeit** (`FORFEIT` button) awards P1 the win and prints
   "Player 2 has forfeited the battle!" in both the game and the log.
@@ -209,7 +216,7 @@ second until it connects.
 
 ```
 PATCH_p2_bridge.txt              - authoritative diff description (every hunk + rationale)
-include/p2_bridge.h              - P2BattleState (572 bytes), P2ActionResponse, constants
+include/p2_bridge.h              - P2BattleState (620 bytes), P2ActionResponse, constants
 src/p2_bridge.c                  - state capture, message streaming, item/forfeit logic
 src/battle_controller_opponent.c - P2 polling controllers + action freshness guard
 src/battle_message.c             - capture hook on every displayed battle string
@@ -224,7 +231,7 @@ tools/p2_bridge/server/server.js - relay server (TCP + WebSocket, static UI on :
 tools/p2_bridge/server/public/   - the web UI (app.js, index.html, style.css)
 ```
 
-Key EWRAM structs (offsets within `P2BattleState`, size 572):
+Key EWRAM structs (offsets within `P2BattleState`, size 620):
 
 ```
 o+0   p2MonIndex            o+67  turnCount
@@ -235,16 +242,26 @@ o+10  p2MonMaxHP            o+200 msgSequenceId (u16)
 o+12  p2Moves[4]  o+20 p2PP[4]   o+202 availableItems[4]
 o+24  p2PartyMaxHP[6]       o+210 battleEnded
 o+30  p2PartyHP[6]          o+211 itemTargetSlot
-o+42  p1MonSpecies          o+212 partyData[6] x 60 bytes (full member inspection)
-o+43  p1StatusCond [5]
-o+48  p1MonCurrentHP  o+50 p1MonMaxHP
-o+52  p2PartySpeciesFull[6] o+64 p1MonSpeciesFull o+66 p1PartyAlive
+o+42  p1MonSpecies          o+212 isDoubleBattle   o+213 forceSwitch
+o+43  p1StatusCond [5]      o+214 p2MonIndex2      o+215 p2StatusCond2[7]
+o+48  p1MonCurrentHP  o+50 p1MonMaxHP              o+222 p2MonSpecies2
+o+52  p2PartySpeciesFull[6] o+64 p1MonSpeciesFull  o+224/226 p2MonCurrentHP2/MaxHP2
+o+66  p1PartyAlive          o+228 p2Moves2[4]      o+236 p2PP2[4]
+                            o+240 p2Level2         o+241 p2Gender2
+                            o+242 p1MonSpecies2    o+244/246 p1MonCurrentHP2/MaxHP2
+                            o+248 p1StatusCond2[7] o+255 p1Level2  o+256 p1Gender2
+                            o+257 p1BattlerId      o+258 p1BattlerId2
+                            o+260 partyData[6] x 60 bytes (full member inspection)
 ```
 
+The mon1 blocks always describe the WAITING battler (whose moves the grid shows); the
+mon2 blocks are the partner on each side in double battles (zeroed/0xFF in singles).
+
 `P2ActionResponse` (gP2ActionBuffer, 8 bytes): `actionType` (0 move / 1 switch / 2 item /
-3 forfeit), `actionIndex` (slot), `targetPartyIndex` (0xFF = active), `itemId` (u16),
-`actionSeq` (rolling freshness counter - the controller re-arms the prompt instead of
-replaying a stale answer).
+3 forfeit), `actionIndex` (slot), `targetPartyIndex` (0xFF = active), `moveTarget`
+(move target battler id 0/2 in doubles; 0xFF = auto), `itemId` (u16), `actionSeq`
+(rolling freshness counter - the controller re-arms the prompt instead of replaying a
+stale answer).
 
 ---
 
@@ -257,6 +274,8 @@ replaying a stale answer).
 | Browser says `SYNCING STATE...` forever | Normal right after a refresh until the Lua poll returns; if permanent, restart the server and reload the Lua script. |
 | Opponent keeps using the same move / P1 gets P2's choice | Stale-action replay. Fixed by the `actionSeq` freshness guard - make sure both the ROM (C code) and the Lua script are the current versions. |
 | Item used on the active mon does nothing / HP desync | Old build without the active-slot reclassification (browser now sends `targetPartyIndex: 0xFF` for the active mon and the C bridge treats the active slot as active). |
+| Duplicate bag item (e.g. 2x Full Restore) never works | Old browser build - the card resolved against the deduped list and always hit the consumed slot 0. Update `app.js` (it now uses `state.availableItems.indexOf`). |
+| Double battle: partner card missing / moves of the wrong mon shown | Old build mismatch - the browser needs the doubles state fields (isDoubleBattle, mon2 blocks) from the Lua script and the ROM together. |
 | `EWRAM: ... % > 100` link error | Struct grew too big - shrink `P2BattleState` or remove something. |
 | mGBA can't connect to the server | Start `node server.js` first; the Lua retries every ~1 second. |
 

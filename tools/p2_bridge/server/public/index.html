@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>P2 Mod - Opponent POV Battle</title>
-    <link rel="stylesheet" href="style.css?v=19">
+    <link rel="stylesheet" href="style.css?v=20">
 </head>
 <body>
     <div id="app">
@@ -44,6 +44,20 @@
                         <div class="info-bottom"><span class="hp-note">HP Hidden</span></div>
                     </div>
 
+                    <!-- P1 second active mon info card (double battles only) -->
+                    <div class="info-box enemy-box p1-card2 info-box-double hidden">
+                        <div class="info-top">
+                            <span id="p1b-name" class="mon-name">-</span>
+                            <span class="lvl-tag">Lv<span id="p1b-level">-</span></span>
+                            <span id="p1b-gender" class="gender"></span>
+                            <span id="p1b-status" class="status-badge"></span>
+                        </div>
+                        <div class="hp-wrap">
+                            <div class="hp-bar"><div id="p1b-hp-bar" class="hp-fill"></div></div>
+                        </div>
+                        <div class="info-bottom"><span class="hp-note">HP Hidden</span></div>
+                    </div>
+
                     <!-- P2 (Your active mon) info card - bottom right -->
                     <div class="info-box player-box p2-card">
                         <div class="info-top">
@@ -55,6 +69,21 @@
                         <div class="hp-wrap">
                             <div class="hp-bar"><div id="p2-hp-bar" class="hp-fill"></div></div>
                             <span id="p2-hp-text" class="hp-num">-/-</span>
+                        </div>
+                        <div class="info-bottom"></div>
+                    </div>
+
+                    <!-- P2 second active mon info card (double battles only) -->
+                    <div class="info-box player-box p2-card2 info-box-double hidden">
+                        <div class="info-top">
+                            <span id="p2b-name" class="mon-name">-</span>
+                            <span class="lvl-tag">Lv<span id="p2b-level">-</span></span>
+                            <span id="p2b-gender" class="gender"></span>
+                            <span id="p2b-status" class="status-badge"></span>
+                        </div>
+                        <div class="hp-wrap">
+                            <div class="hp-bar"><div id="p2b-hp-bar" class="hp-fill"></div></div>
+                            <span id="p2b-hp-text" class="hp-num">-/-</span>
                         </div>
                         <div class="info-bottom"></div>
                     </div>
@@ -149,6 +178,17 @@
         </div>
     </div>
 
+    <!-- Move target selection modal (double battles) -->
+    <div id="move-target-modal" class="modal-overlay hidden">
+        <div class="modal-content target-modal-content">
+            <h3 id="move-target-title">Choose target</h3>
+            <div id="move-target-list" class="target-select-list"></div>
+            <div class="modal-actions">
+                <button id="btn-cancel-move-target" class="btn-secondary">Cancel</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Pokemon inspection modal -->
     <div id="pokemon-info-modal" class="modal-overlay hidden">
         <div class="modal-content info-modal-content">
@@ -162,6 +202,6 @@
     <!-- Move hover tooltip -->
     <div id="move-tooltip" class="move-tooltip hidden"></div>
 
-    <script src="app.js?v=19"></script>
+    <script src="app.js?v=20"></script>
 </body>
 </html>

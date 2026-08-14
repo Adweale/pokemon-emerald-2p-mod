@@ -74,6 +74,12 @@ const p1HpBar = $('p1-hp-bar'), p1Sprite = $('p1-sprite'), p1Level = $('p1-level
 const p2Name = $('p2-name'), p2Gender = $('p2-gender'), p2Status = $('p2-status');
 const p2HpBar = $('p2-hp-bar'), p2HpText = $('p2-hp-text'), p2Sprite = $('p2-sprite');
 const p2Level = $('p2-level');
+const p1Card = document.querySelector('.p1-card'), p2Card = document.querySelector('.p2-card');
+const p1bCard = document.querySelector('.p1-card2'), p2bCard = document.querySelector('.p2-card2');
+const p1bName = $('p1b-name'), p1bGender = $('p1b-gender'), p1bStatus = $('p1b-status');
+const p1bHpBar = $('p1b-hp-bar'), p1bLevel = $('p1b-level');
+const p2bName = $('p2b-name'), p2bGender = $('p2b-gender'), p2bStatus = $('p2b-status');
+const p2bHpBar = $('p2b-hp-bar'), p2bHpText = $('p2b-hp-text'), p2bLevel = $('p2b-level');
 const turnBanner = $('turn-banner');
 const controlsSection = $('controls-section');
 const moveGrid = $('move-grid');
@@ -93,6 +99,10 @@ const targetModalTitle = $('target-modal-title');
 const targetModalItem = $('target-modal-item');
 const targetSelectList = $('target-select-list');
 const btnCancelTarget = $('btn-cancel-target');
+const moveTargetModal = $('move-target-modal');
+const moveTargetTitle = $('move-target-title');
+const moveTargetList = $('move-target-list');
+const btnCancelMoveTarget = $('btn-cancel-move-target');
 const pokemonInfoModal = $('pokemon-info-modal');
 const pokemonInfoBody = $('pokemon-info-body');
 const btnClosePokemonInfo = $('btn-close-pokemon-info');
@@ -390,6 +400,17 @@ function renderBalls(el, aliveCount, total) {
 function renderPartyDrawer() {
     const state = currentBattleState;
     partyGrid.innerHTML = '';
+
+    // Forced switch (a mon fainted or was forced out): banner + only the
+    // living non-active cards are clickable, which is exactly what the
+    // switch action needs.
+    if (state.forceSwitch) {
+        const note = document.createElement('div');
+        note.className = 'bag-empty';
+        note.textContent = 'YOUR POKEMON FAINTED - CHOOSE A REPLACEMENT';
+        partyGrid.appendChild(note);
+    }
+
     for (let i = 0; i < 6; i++) {
         const species = state.p2PartySpecies[i];
         const hp = state.p2PartyHP[i] || 0;
@@ -397,9 +418,12 @@ function renderPartyDrawer() {
         if (i === state.p2MonIndex && (state.p2MonMaxHP || 0) > 0) {
             max = state.p2MonMaxHP;
         }
+        if (i === state.p2MonIndex2 && (state.p2MonMaxHP2 || 0) > 0) {
+            max = state.p2MonMaxHP2;
+        }
         if (!species || species === 0) continue;
 
-        const active = (i === state.p2MonIndex);
+        const active = (i === state.p2MonIndex || i === state.p2MonIndex2);
         const card = document.createElement('div');
         card.className = `party-slot-card ${(hp === 0 || active) ? 'disabled' : ''}`;
 
@@ -479,7 +503,13 @@ function renderBag() {
         card.appendChild(qtyEl);
         if (p2WaitingForInput) {
             card.addEventListener('click', () => {
-                const itemSlot = items.indexOf(id);
+                // Resolve the slot against the RAW availableItems array (not
+                // the deduped `items` list): a duplicate item card must map
+                // to the first LIVE slot carrying that item id, otherwise
+                // every copy always resolves to slot 0 and becomes unusable
+                // once that slot is consumed by the C bridge.
+                const itemSlot = state.availableItems.indexOf(id);
+                if (itemSlot < 0) return;
                 if (itemIsTargetable(id)) {
                     showTargetSelect(itemSlot, id);
                 } else {
@@ -602,6 +632,104 @@ function showTargetSelect(itemSlot, itemId) {
     });
 
     targetSelectModal.classList.remove('hidden');
+}
+
+// Double battle move targeting: pick which P1 battler the move hits. The C
+// bridge exports p1BattlerId (the one facing the waiting P2 mon) and
+// p1BattlerId2 with their full blocks; only living targets are offered.
+function showMoveTargetChooser(moveSlot) {
+    const state = currentBattleState;
+    if (!state || !state.isDoubleBattle) {
+        sendAction(0, moveSlot);
+        return;
+    }
+
+    const targets = [];
+    if (state.p1BattlerId !== undefined && state.p1BattlerId !== 0xFF) {
+        targets.push({
+            id: state.p1BattlerId,
+            hp: state.p1MonCurrentHP || 0,
+            maxHp: state.p1MonMaxHP || 1,
+            status: state.p1StatusCond,
+            species: state.p1MonSpecies,
+            label: state.p1BattlerId === 0 ? 'P1 LEFT' : 'P1 RIGHT'
+        });
+    }
+    if (state.p1BattlerId2 !== undefined && state.p1BattlerId2 !== 0xFF) {
+        targets.push({
+            id: state.p1BattlerId2,
+            hp: state.p1MonCurrentHP2 || 0,
+            maxHp: state.p1MonMaxHP2 || 1,
+            status: state.p1StatusCond2,
+            species: state.p1MonSpecies2,
+            label: state.p1BattlerId2 === 0 ? 'P1 LEFT' : 'P1 RIGHT'
+        });
+    }
+    const alive = targets.filter(t => t.hp > 0);
+
+    if (alive.length === 1) {
+        // Only one living target: send straight away.
+        sendAction(0, moveSlot, { moveTarget: alive[0].id });
+        return;
+    }
+    if (alive.length === 0) {
+        sendAction(0, moveSlot);
+        return;
+    }
+
+    moveTargetTitle.textContent = 'Choose target';
+    moveTargetList.innerHTML = '';
+    for (const t of targets) {
+        const row = document.createElement('div');
+        row.className = `target-row ${t.hp > 0 ? '' : 'invalid'}`;
+
+        const img = document.createElement('img');
+        img.className = 'target-row-sprite';
+        img.alt = '';
+        setSprite(img, t.species, false);
+
+        const infoEl = document.createElement('div');
+        infoEl.className = 'target-row-info';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'target-row-name';
+        nameEl.textContent = getSpeciesName(t.species, nameEl);
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'target-row-meta';
+        const st = formatStatus(t.status);
+        metaEl.textContent = t.label + (st.text ? ` · ${st.text}` : '');
+
+        const pct = t.maxHp > 0 ? Math.max(0, Math.min(100, (t.hp / t.maxHp) * 100)) : 0;
+        const barWrap = document.createElement('div');
+        barWrap.className = 'mini-hp-bar-container';
+        const barFill = document.createElement('div');
+        barFill.className = 'mini-hp-bar-fill';
+        barFill.style.width = pct + '%';
+        barFill.style.backgroundColor = hpColor(pct);
+        barWrap.appendChild(barFill);
+
+        infoEl.appendChild(nameEl);
+        infoEl.appendChild(metaEl);
+        infoEl.appendChild(barWrap);
+
+        const useEl = document.createElement('span');
+        useEl.className = 'target-row-use';
+        useEl.textContent = t.hp > 0 ? 'TARGET' : 'Fainted';
+
+        row.appendChild(img);
+        row.appendChild(infoEl);
+        row.appendChild(useEl);
+
+        if (t.hp > 0) {
+            row.addEventListener('click', () => {
+                moveTargetModal.classList.add('hidden');
+                sendAction(0, moveSlot, { moveTarget: t.id });
+            });
+        }
+        moveTargetList.appendChild(row);
+    }
+    moveTargetModal.classList.remove('hidden');
 }
 
 function showPokemonInfo(slotIdx) {
@@ -855,6 +983,46 @@ function updateStatusBadge(el, statusStr) {
     el.className = 'status-badge status-' + s.toLowerCase();
 }
 
+// Second active mon cards (double battles). The mon1 blocks always describe
+// the WAITING battler (whose moves the grid shows), so the "2" blocks are the
+// partners on each side. Cards are hidden in singles.
+function renderSecondCards(state) {
+    const inDoubles = !!state.isDoubleBattle;
+    p1bCard.classList.toggle('hidden', !inDoubles || !state.p1MonSpecies2);
+    p2bCard.classList.toggle('hidden', !inDoubles || !state.p2MonSpecies2);
+
+    if (inDoubles) {
+        if (state.p1MonSpecies2) {
+            const p1Max = state.p1MonMaxHP2 > 0 ? state.p1MonMaxHP2 : 1;
+            const p1Cur = Math.min(state.p1MonCurrentHP2, p1Max);
+            const p1Pct = Math.max(0, Math.min(100, (p1Cur / p1Max) * 100));
+            p1bName.textContent = getSpeciesName(state.p1MonSpecies2, p1bName);
+            p1bLevel.textContent = state.p1Level2 || '-';
+            p1bGender.textContent = genderText(state.p1Gender2);
+            updateStatusBadge(p1bStatus, state.p1StatusCond2);
+            p1bHpBar.style.width = p1Pct + '%';
+            p1bHpBar.style.backgroundColor = hpColor(p1Pct);
+        }
+        if (state.p2MonSpecies2) {
+            const p2Max = state.p2MonMaxHP2 > 0 ? state.p2MonMaxHP2 : 1;
+            const p2Cur = Math.min(state.p2MonCurrentHP2, p2Max);
+            const p2Pct = Math.max(0, Math.min(100, (p2Cur / p2Max) * 100));
+            p2bName.textContent = getSpeciesName(state.p2MonSpecies2, p2bName);
+            p2bLevel.textContent = state.p2Level2 || '-';
+            p2bGender.textContent = genderText(state.p2Gender2);
+            updateStatusBadge(p2bStatus, state.p2StatusCond2);
+            p2bHpBar.style.width = p2Pct + '%';
+            p2bHpBar.style.backgroundColor = hpColor(p2Pct);
+            p2bHpText.textContent = `${p2Cur} / ${p2Max}`;
+        }
+    }
+
+    // Glow the deciding card pair in doubles (card 1 = the WAITING battler
+    // and the P1 mon facing it).
+    p1Card.classList.toggle('deciding', inDoubles);
+    p2Card.classList.toggle('deciding', inDoubles);
+}
+
 function updateUI(state) {
     // P1 (opponent / main player)
     const p1Max = state.p1MonMaxHP > 0 ? state.p1MonMaxHP : 1;
@@ -905,6 +1073,9 @@ function updateUI(state) {
     const p2Alive = (state.p2PartyHP || []).filter(h => h > 0).length;
     renderBalls($('p2-balls'), p2Alive, 6);
     renderBalls($('p1-balls'), state.p1PartyAlive || 0, 6);
+
+    // Double battle partner cards
+    renderSecondCards(state);
 
     // Bag contents can change mid-battle (consumed slots) - refresh while open
     if (!bagDrawer.classList.contains('hidden')) {
@@ -987,9 +1158,19 @@ function connectWebSocket() {
                     p2WaitingForInput = true;
                     controlsSection.classList.remove('disabled');
                     turnBanner.className = 'turn-banner active';
-                    turnBanner.textContent = 'YOUR TURN - SELECT AN ACTION!';
                     renderPartyDrawer();
                     renderBag();
+                    if (data.forceSwitch) {
+                        // Forced switch (active mon fainted/forced out):
+                        // only the party picker is available - moves, bag
+                        // and forfeit are locked and the drawer opens
+                        // automatically.
+                        turnBanner.textContent = 'YOUR POKEMON FAINTED - SWITCH!';
+                        controlsSection.classList.add('disabled');
+                        partyDrawer.classList.remove('hidden');
+                    } else {
+                        turnBanner.textContent = 'YOUR TURN - SELECT AN ACTION!';
+                    }
                 } else if (isReplay) {
                     p2WaitingForInput = false;
                     controlsSection.classList.add('disabled');
@@ -1029,6 +1210,7 @@ function sendAction(actionType, actionIndex, extra) {
     if (extra) {
         if (extra.targetPartyIndex !== undefined) payload.targetPartyIndex = extra.targetPartyIndex;
         if (extra.itemId !== undefined) payload.itemId = extra.itemId;
+        if (extra.moveTarget !== undefined) payload.moveTarget = extra.moveTarget;
     }
     ws.send(JSON.stringify(payload));
 
@@ -1037,6 +1219,7 @@ function sendAction(actionType, actionIndex, extra) {
     partyDrawer.classList.add('hidden');
     bagDrawer.classList.add('hidden');
     targetSelectModal.classList.add('hidden');
+    moveTargetModal.classList.add('hidden');
 }
 
 const MOVE_NAMES = {
@@ -1113,7 +1296,10 @@ function getItemName(itemId, el) {
 
 /* ---------- Events ---------- */
 moveGrid.querySelectorAll('.move-btn').forEach((btn, index) => {
-    btn.addEventListener('click', () => sendAction(0, index));
+    // In double battles a move click opens the target chooser (the C bridge
+    // prompts the two P2 battlers sequentially, so the grid always shows the
+    // WAITING mon's moves); in singles the move fires directly.
+    btn.addEventListener('click', () => showMoveTargetChooser(index));
     btn.addEventListener('mouseenter', () => showMoveTooltip(btn, index));
     btn.addEventListener('mouseleave', hideMoveTooltip);
     btn.addEventListener('mousemove', positionMoveTooltip);
@@ -1163,6 +1349,14 @@ btnCancelTarget.addEventListener('click', () => {
 
 targetSelectModal.addEventListener('click', (e) => {
     if (e.target === targetSelectModal) targetSelectModal.classList.add('hidden');
+});
+
+btnCancelMoveTarget.addEventListener('click', () => {
+    moveTargetModal.classList.add('hidden');
+});
+
+moveTargetModal.addEventListener('click', (e) => {
+    if (e.target === moveTargetModal) moveTargetModal.classList.add('hidden');
 });
 
 btnClosePokemonInfo.addEventListener('click', () => {
