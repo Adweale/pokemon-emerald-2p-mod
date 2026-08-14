@@ -303,15 +303,18 @@ local function readBattleState()
     state.p1BattlerId     = read8(o + 257)
     state.p1BattlerId2    = read8(o + 258)
 
-    -- partyData: 6 x struct P2PartyMember at o+212 - full party inspection
+    -- partyData: 6 x struct P2PartyMember at o+260 - full party inspection
     -- data (species/level/gender/HP/status/stats/moveset with PP, base power,
     -- accuracy and type per move). Slots without a Pokemon carry 0.
     -- NOTE: the field block is 58 bytes; armcc rounds the struct to 60 bytes,
     -- so the array stride is 60 (fields stay at the unrounded offsets).
     -- member.status stays raw on the RAM struct; statusToStr() converts it to
     -- the explicit wire strings at serialize time.
+    -- KEEP IN SYNC with struct P2BattleState in include/p2_bridge.h:
+    -- the doubles refactor moved partyData from o+212 to o+260 (the mon2
+    -- blocks now occupy o+212..o+259).
     state.partyData = {}
-    local pdBase = o + 212
+    local pdBase = o + 260
     for i = 0, 5 do
         local bo = pdBase + (i * 60)
         local m = {}

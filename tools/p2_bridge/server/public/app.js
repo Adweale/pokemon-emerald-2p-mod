@@ -748,6 +748,10 @@ function showPokemonInfo(slotIdx) {
     const moves = [];
     for (let i = 0; i < 4; i++) {
         if (!member.moves[i]) continue;
+        if (member.moves[i] > 354) {
+            console.warn(`Skipping out-of-range move id ${member.moves[i]} (slot ${slotIdx + 1}, move ${i + 1}) - stale mgba_bridge.lua offsets?`);
+            continue;
+        }
         const typeName = getTypeName(member.types[i]);
         moves.push({
             id: member.moves[i],

@@ -711,3 +711,36 @@ Symbols: UNCHANGED - no C-side edits; gP2ActionBuffer stays 0x0203D1D8.
 Cache buster v=21 -> v=22 (index.html, app.js, style.css).
 No ROM rebuild required (browser-only changes).
 =============================================================================
+
+=============================================================================
+BUILD 2026-08-15: partyData Lua offset fix (Move #7715 in the I-modal) + v=23
+=============================================================================
+
+ROOT CAUSE: stale partyData base in mgba_bridge.lua.
+  - The doubles refactor moved struct P2BattleState.partyData from o+212 to
+    o+260 (the mon2 blocks now occupy o+212..o+259) - see include/p2_bridge.h
+    line 93. The Lua script's partyData reader was NOT updated and kept
+    pdBase = o + 212 (mgba_bridge.lua line 314).
+  - Every party member was therefore read 48 bytes EARLY: member i read the
+    previous member's tail (ppMax/types/powers bytes) and the doubles
+    fields (zeroed in singles). Result: the SWITCH-drawer rows looked right
+    (they use p2PartySpeciesFull at o+52, untouched) but the I-modal
+    (partyData) showed garbage move ids like "Move #7715".
+  - The active-battle moves (p2Moves at o+12) were unaffected - which is why
+    switching the mon in showed the correct moveset.
+
+FIX:
+  - mgba_bridge.lua: pdBase = o + 260 (+ comment now flags KEEP-IN-SYNC with
+    p2_bridge.h). All other Lua offsets audited against the header: the
+    doubles blocks (o+212..o+258) and member-relative fields
+    (species +0, level +2, gender +3, curHP +4, maxHP +6, status +8,
+    stats +10, moves +22, pp +30, ppMax +34, types +38, powers +42,
+    accuracy +50, stride 60) all match.
+  - app.js: showPokemonInfo now skips out-of-range move ids (> 354) with a
+    console.warn, so a future offset mismatch degrades gracefully instead
+    of rendering "Move #<garbage>".
+  - Cache buster v=22 -> v=23 (app.js changed; Lua itself is not cached).
+
+ACTION REQUIRED: RELOAD mgba_bridge.lua in mGBA (Lua -> Reload or Ctrl+R in
+the Lua console). The browser only needs a hard refresh for v=23.
+=============================================================================
