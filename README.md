@@ -196,7 +196,9 @@ second until it connects.
   target fires immediately).
 - **Fainted / forced-out mon**: the party drawer opens automatically with
   "YOUR POKEMON FAINTED - CHOOSE A REPLACEMENT" - pick any living member; moves, bag
-  and forfeit are locked until you do.
+  and forfeit are locked until you do. When no replacement exists (e.g. a double
+  battle where both of your mons are already out), no prompt appears and the battle
+  continues with the remaining mon.
 - **Bag items**: opening the bag shows the opponent trainer's live bag. Heal/cure/revive/
   PP items open a target selector (active mon first, then bench members; invalid targets
   are greyed out). Everything else (X items, Guard Spec, Rare Candy) is used directly on

@@ -618,3 +618,45 @@ Build: green. Main: ROM 14934535, EWRAM 250337 (95.50%), IWRAM 30892
 (94.27%). Modern: ROM 13300548, EWRAM 250348, IWRAM 30416. gP2 symbols
 verified via pokeemerald.map regex.
 =============================================================================
+
+=============================================================================
+BUILD 2026-08-14 (evening): Forced-switch no-replacement guard + full move table
+=============================================================================
+
+FOLLOW-UP FIXES on the doubles build:
+
+1. FORCED-SWITCH SOFT-LOCK IN DOUBLES (no replacement available):
+   - Symptom: P2 in a double battle with BOTH mons on the field and NO living
+     bench mon; one faints -> browser prompts "YOUR POKEMON FAINTED - SWITCH!"
+     with zero usable party cards -> soft-locked forever.
+   - Root cause: the P2 branch in OpponentHandleChoosePokemon intercepted
+     EVERY AI_monToSwitchIntoId == PARTY_SIZE call. Vanilla emits PARTY_SIZE
+     in that state and battle_main.c's B_ACTION_SWITCH receive (4418-4429)
+     resets the battler to STATE_BEFORE_ACTION_CHOSEN - i.e. the battle
+     simply continues with the remaining battler. The intercept stole that
+     no-op case and demanded a replacement that cannot exist.
+   - Fix: the P2 branch now runs the SAME scan as the vanilla AI search
+     (same firstId/lastId bounds incl. BATTLE_TYPE_TWO_OPPONENTS /
+     BATTLE_TYPE_TOWER_LINK_MULTI, excluding both active slots in doubles)
+     and only intercepts when a living, not-on-field replacement EXISTS.
+     With no replacement it falls through to vanilla, which emits
+     PARTY_SIZE and the battle continues. Also fixes the singles edge where
+     the last living mon is the active one.
+
+2. MOVE NAMES IN PARTY INSPECTION ("Move #N" placeholders):
+   - Symptom: the inspection modal (party drawer i button) and the move
+     tooltip show "Move #<id>" for any move outside the old 9-entry
+     MOVE_NAMES stub (PokeAPI fetch is slow/offline).
+   - Fix: app.js MOVE_NAMES is now the FULL Gen 3 table - 354 entries
+     generated from the tree's include/constants/moves.h +
+     src/data/text/move_names.h (id -> title-cased name, e.g.
+     261 "Will-O-Wisp", 245 "Endeavor"). getMoveName() resolves every Gen 3
+     move instantly; the PokeAPI fallback remains for out-of-range ids.
+
+Symbols: UNCHANGED (code-only edits; struct layout untouched) -
+gP2ActionBuffer stays 0x0203D1D8, verified via pokeemerald.map regex after
+rebuild. Cache buster v=20 -> v=21 (app.js).
+
+Build: green. Main: ROM 14934535, EWRAM 250337 (95.50%), IWRAM 30892
+(94.27%). Modern: ROM 13300788, EWRAM 250348, IWRAM 30416.
+=============================================================================
