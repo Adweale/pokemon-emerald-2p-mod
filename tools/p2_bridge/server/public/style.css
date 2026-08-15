@@ -162,6 +162,34 @@ body {
     right: 18%;
 }
 
+/* ---------- Double battles: cards stack at the top, sprites stay clear ----------
+ * Applied ONLY while .doubles sits on the arena (toggled by the app when
+ * isDoubleBattle is set). Both card pairs move to the top edge as two clean
+ * stacks - P1 top-left, P2 top-right - so no card covers any platform, base
+ * or sprite: the P1 sprites sit at top:28%, the P2 sprites at the bottom, and
+ * every card ends well above both. Singles keep the standard positions. */
+.arena.doubles .p1-card {
+    top: 1%;
+    left: 1%;
+}
+
+.arena.doubles .p1-card2 {
+    top: 13%;
+    left: 1%;
+}
+
+.arena.doubles .p2-card {
+    top: 1%;
+    bottom: auto;
+    right: 2%;
+}
+
+.arena.doubles .p2-card2 {
+    top: 13%;
+    bottom: auto;
+    right: 2%;
+}
+
 /* Glow accent: the card pair currently being decided on in double battles */
 .info-box.deciding {
     box-shadow: 0 0 10px 2px rgba(56, 189, 248, 0.55);

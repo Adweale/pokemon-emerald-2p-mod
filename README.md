@@ -35,7 +35,10 @@ The browser is a plain static page served by the same Node process.
 ## Features
 
 - **Live battle log** - every battle message (both sides) streams to the browser, with
-  turn headers, damage-percent supplements, and status-change narration.
+  turn headers, damage-percent supplements, and status-change narration. In double
+  battles, move lines carry explicit targets ("The opposing Wingull used Water Gun on
+  Seedot!"); spread moves read "on all opponents!", whole-field moves "on the whole
+  field!", self moves stay plain.
 - **Move control** - click a move button to have the opposing trainer use it.
 - **Switching** - send out any healthy bench member.
 - **Bag items** - potions, status cures, revives, Full Restores, PP restorers, usable on

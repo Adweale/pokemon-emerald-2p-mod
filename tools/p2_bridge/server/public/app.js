@@ -74,6 +74,7 @@ const p1HpBar = $('p1-hp-bar'), p1Sprite = $('p1-sprite'), p1Level = $('p1-level
 const p2Name = $('p2-name'), p2Gender = $('p2-gender'), p2Status = $('p2-status');
 const p2HpBar = $('p2-hp-bar'), p2HpText = $('p2-hp-text'), p2Sprite = $('p2-sprite');
 const p2Level = $('p2-level');
+const arenaEl = document.querySelector('.arena');
 const p1Card = document.querySelector('.p1-card'), p2Card = document.querySelector('.p2-card');
 const p1bCard = document.querySelector('.p1-card2'), p2bCard = document.querySelector('.p2-card2');
 const p1bPlatform = document.querySelector('.p1-platform2'), p2bPlatform = document.querySelector('.p2-platform2');
@@ -349,7 +350,7 @@ function appendTurnLog(state) {
     const hasSwitchText = /sent out|withdrew|went back/i.test(gameText);
     const hasStatusText = /poisoned|burned|paralyzed|asleep|frozen|cured|healed/i.test(gameText);
     if (gameChanged) {
-        logLine(gameText, 'atk');
+        logLine(annotateMoveTarget(gameText, rawGameText, state), 'atk');
     }
 
     // Names for synthesized log lines - same P2 POV rule
@@ -1018,6 +1019,9 @@ function resetSecondSlots() {
 // cleared in singles (see .hidden rule + resetSecondSlots).
 function renderSecondCards(state) {
     const inDoubles = !!state.isDoubleBattle;
+    // Doubles-only layout: the CSS rule set scoped to .arena.doubles moves
+    // every card to the top edge as two stacks, clear of all sprites/bases.
+    arenaEl.classList.toggle('doubles', inDoubles);
     const p1Valid = !!(state.p1MonSpecies2 && state.p1MonSpecies2 > 0);
     const p2Valid = !!(state.p2MonSpecies2 && state.p2MonSpecies2 > 0);
 
@@ -1616,6 +1620,78 @@ const MOVE_NAMES = {
     352 : "Water Pulse",
     353 : "Doom Desire",
     354 : "Psycho Boost",};
+
+/* ---------- Double-battle log: explicit move targets ---------- */
+
+// Move target classification, generated from include/constants/moves.h ids +
+// src/data/battle_moves.h .target values (raw Gen 3 move ids). The ROM never
+// prints who a move hit, so the doubles log appends "on TARGET!" using these.
+// Self-targeted moves (Harden, Protect, ...) keep the plain "used MOVE!" form.
+const SELF_MOVE_IDS = new Set([14, 54, 74, 96, 97, 100, 104, 105, 106, 107, 110, 111, 112, 113, 114, 115, 116, 117, 133, 135, 150, 151, 156, 159, 160, 164, 176, 182, 187, 194, 195, 197, 201, 203, 208, 215, 219, 226, 234, 235, 236, 240, 241, 254, 256, 258, 266, 268, 270, 273, 275, 278, 286, 287, 288, 293, 294, 300, 303, 312, 322, 334, 336, 339, 346, 347, 349]);
+// Spread moves that hit BOTH opponents in doubles (Surf, Growl, Tail Whip, ...).
+const SPREAD_MOVE_IDS = new Set([13, 39, 43, 45, 51, 57, 59, 75, 81, 129, 145, 157, 181, 196, 230, 239, 257, 284, 304, 314, 323, 330]);
+// Moves that hit everyone adjacent (Earthquake, Explosion, Magnitude, ...).
+const FIELD_ALL_MOVE_IDS = new Set([89, 120, 153, 222, 298]);
+// Hazard setters aimed at the opponents' side of the field (Spikes).
+const FIELD_OPP_MOVE_IDS = new Set([191]);
+// Moves whose target depends on context (Counter, Mirror Coat, ...): no suffix.
+const SKIP_TARGET_MOVE_IDS = new Set([37, 68, 80, 118, 119, 200, 214, 243, 253, 267, 274, 277, 289]);
+
+// Name -> id lookup built once from the embedded move-name table above.
+const REVERSE_MOVE_NAMES = (() => {
+    const rev = {};
+    for (const id in MOVE_NAMES) rev[MOVE_NAMES[id].toUpperCase()] = Number(id);
+    return rev;
+})();
+
+// Double battles only: append an explicit target to "X used MOVE!" lines so
+// the log shows which of the four active Pokemon was hit. Single-target moves
+// resolve to the DIRECTLY OPPOSING battler (left faces left, right faces
+// right - the engine's default target in doubles); spread/field/self moves
+// get their scope suffix or none. Singles are left untouched (the target is
+// always the one opponent, so appending it would be redundant).
+function annotateMoveTarget(gameText, rawText, state) {
+    if (!state.isDoubleBattle) return gameText;
+    const m = /^(?:The opposing |Foe )?([A-Z][A-Z0-9' -]*?) used ([A-Z][A-Z' -]*?)!$/.exec(rawText.trim());
+    if (!m) return gameText;
+    const userName = m[1].toUpperCase();
+    const moveId = REVERSE_MOVE_NAMES[m[2].toUpperCase()];
+    if (!moveId) return gameText;
+
+    if (SELF_MOVE_IDS.has(moveId) || SKIP_TARGET_MOVE_IDS.has(moveId)) return gameText;
+    const base = gameText.endsWith('!') ? gameText.slice(0, -1) : gameText;
+    if (SPREAD_MOVE_IDS.has(moveId)) return `${base} on all opponents!`;
+    if (FIELD_ALL_MOVE_IDS.has(moveId)) return `${base} on the whole field!`;
+    if (FIELD_OPP_MOVE_IDS.has(moveId)) return `${base} on the opponents' field!`;
+
+    // Single-target: resolve the user to one of the four active battlers.
+    // P1 battlers are 0 (left) and 2 (right); P2's are 3 (left) and 1 (right);
+    // facing pairs are 0<->3 and 2<->1. The waiting P2 mon is battler 3 when
+    // p1BattlerId is 0 (P1 left faces P2 left), otherwise battler 1.
+    const waitBattler = state.p1BattlerId === 0 ? 3 : 1;
+    const p2Partner = waitBattler === 3 ? 1 : 3;
+    const p1Partner = state.p1BattlerId === 0 ? 2 : 0;
+    const p2Name = (state.p2MonSpecies ? speciesName(state.p2MonSpecies) : '').toUpperCase();
+    const p2Name2 = (state.p2MonSpecies2 ? speciesName(state.p2MonSpecies2) : '').toUpperCase();
+    const p1Name = (state.p1MonSpecies ? speciesName(state.p1MonSpecies) : '').toUpperCase();
+    const p1Name2 = (state.p1MonSpecies2 ? speciesName(state.p1MonSpecies2) : '').toUpperCase();
+
+    let userBattler = null;
+    if (p2Name && userName === p2Name) userBattler = waitBattler;
+    else if (p2Name2 && userName === p2Name2) userBattler = p2Partner;
+    else if (p1Name && userName === p1Name) userBattler = state.p1BattlerId;
+    else if (p1Name2 && userName === p1Name2) userBattler = p1Partner;
+    if (userBattler === null) return gameText;
+
+    const targetBattler = { 0: 3, 2: 1, 1: 2, 3: 0 }[userBattler];
+    const targetSpecies = targetBattler === 0 || targetBattler === 2
+        ? (targetBattler === state.p1BattlerId ? state.p1MonSpecies : state.p1MonSpecies2)
+        : (targetBattler === waitBattler ? state.p2MonSpecies : state.p2MonSpecies2);
+    const targetName = speciesName(targetSpecies);
+    if (!targetName) return gameText;
+    const povTarget = targetBattler === 0 || targetBattler === 2 ? `The opposing ${targetName}` : targetName;
+    return `${base} on ${povTarget}!`;
+}
 
 function getMoveName(moveId, el) {
     if (!moveId || moveId === 0) return "---";

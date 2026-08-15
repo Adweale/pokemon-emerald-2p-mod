@@ -744,3 +744,55 @@ FIX:
 ACTION REQUIRED: RELOAD mgba_bridge.lua in mGBA (Lua -> Reload or Ctrl+R in
 the Lua console). The browser only needs a hard refresh for v=23.
 =============================================================================
+
+=============================================================================
+BUILD 2026-08-15: Doubles layout (cards off the sprites) + log move targets
+=============================================================================
+
+1. DOUBLE-BATTLE LAYOUT - CARDS NO LONGER COVER SPRITES/BASES (CSS + app.js)
+   - Problem: the four status cards sat where they do in singles (P1 top-left
+     pair, P2 bottom-right pair) and physically covered the second sprites and
+     their circular bases (p1-card2 overlapped Wingull's platform; both P2
+     cards overlapped Lotad's base/sprite zone).
+   - Fix: app.js toggles a 'doubles' class on .arena when isDoubleBattle is
+     set (renderSecondCards). CSS scoped to .arena.doubles moves every card
+     to the TOP EDGE as two clean stacks, fully above all platforms (the P1
+     sprites sit at top:28%, the P2 sprites at the bottom band):
+       .arena.doubles .p1-card  { top: 1%;  left: 1%; }
+       .arena.doubles .p1-card2 { top: 13%; left: 1%; }
+       .arena.doubles .p2-card  { top: 1%;  bottom: auto; right: 2%; }
+       .arena.doubles .p2-card2 { top: 13%; bottom: auto; right: 2%; }
+   - Singles are untouched: without .doubles the cards keep their standard
+     single-card positions. Verified: card stacks end ~y=175px of the arena,
+     every platform starts at y>=182px - zero overlap on any base or sprite.
+
+2. DOUBLE-BATTLE LOG: EXPLICIT MOVE TARGETS (app.js, doubles only)
+   - The ROM never prints who a move hit, so doubles log lines now carry an
+     explicit target. Data-driven classification embedded from the ROM's own
+     data (include/constants/moves.h ids + src/data/battle_moves.h .target):
+       SELF_MOVE_IDS      67 moves (Harden, Protect, ...)  -> no suffix
+       SPREAD_MOVE_IDS    22 moves (Surf, Growl, Tail Whip,
+                            Blizzard, Razor Leaf, ...)      -> "on all opponents!"
+       FIELD_ALL_MOVE_IDS  5 moves (Earthquake, Explosion,
+                            Selfdestruct, Magnitude,
+                            Teeter Dance)                   -> "on the whole field!"
+       FIELD_OPP_MOVE_IDS  1 move  (Spikes)                 -> "on the opponents' field!"
+       SKIP_TARGET_MOVE_IDS 13 moves (Counter, Mirror Coat,
+                            ...)                            -> no suffix (context target)
+   - Single-target moves resolve the USER to one of the four active battlers
+     (name matched against p1/p2 mon1+mon2 species; P2 battlers are 3=left/
+     1=right, P1 are 0=left/2=right, waiting P2 = battler 3 when p1BattlerId
+     is 0, else 1) and the TARGET to the directly opposing battler (facing
+     pairs 0<->3, 2<->1 - the engine's default doubles target). POV rules
+     match the rest of the log: P1 mons render as "The opposing X".
+   - Examples: "The opposing Wingull used Water Gun on Seedot!",
+     "Seedot used Tackle on The opposing Mudkip!",
+     "Lotad used Growl on all opponents!", "Seedot used Harden!".
+   - Singles: left untouched (the target is always the single opponent, so
+     appending it would be redundant). Nicknamed mons that don't match a
+     species name degrade gracefully to the plain unannotated line.
+
+Cache buster v=23 -> v=24. Browser-only changes (no ROM rebuild). Trees
+synced + hash-verified. KEEP app.js + style.css in both trees in sync
+(app.js stays untracked in the pokeemerald tree - gitignore line 44).
+=============================================================================
