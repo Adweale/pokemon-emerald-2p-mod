@@ -64,6 +64,7 @@ let prevBattleState = null;
 let lastLoggedTurn = -1;
 let lastSeenSeq = -1; // last msgSequenceId consumed by the log
 let p2WaitingForInput = false; // double-click lock: TRUE only while the GBA waits for our action
+let pendingActionTimer = null; // watchdog: re-arms the controls if an action is never ACKed
 
 /* ---------- DOM ---------- */
 const $ = id => document.getElementById(id);
@@ -1144,6 +1145,14 @@ function connectWebSocket() {
     ws.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
+            // Any inbound message is proof the relay chain is alive: a sent
+            // action either gets ACKed (actionApplied), followed by a fresh
+            // state broadcast (waiting=0/1), or the Lua re-connected. Cancel
+            // the send watchdog so it only fires when NOTHING comes back.
+            if (pendingActionTimer !== null) {
+                clearTimeout(pendingActionTimer);
+                pendingActionTimer = null;
+            }
             if (data.type === 'status') {
                 if (data.mgbaConnected) {
                     connEl.className = 'conn connected';
@@ -1257,6 +1266,21 @@ function sendAction(actionType, actionIndex, extra) {
     turnBanner.className = 'turn-banner sent';
     turnBanner.textContent = 'ACTION SENT - WAITING FOR P1...';
     partyDrawer.classList.add('hidden');
+
+    // Send watchdog: the action is only meaningful once the Lua bridge has
+    // written it into RAM (actionApplied ACK) and the engine has moved on
+    // (state broadcast). If neither arrives - e.g. the mGBA socket dropped
+    // the action mid-reconnect - re-arm the controls so the player can click
+    // again instead of being locked out behind a phantom "ACTION SENT".
+    if (pendingActionTimer !== null) clearTimeout(pendingActionTimer);
+    pendingActionTimer = setTimeout(() => {
+        pendingActionTimer = null;
+        p2WaitingForInput = true;
+        controlsSection.classList.remove('disabled');
+        turnBanner.className = 'turn-banner active';
+        turnBanner.textContent = 'ACTION NOT RECEIVED - CLICK AGAIN';
+        console.warn('[P2 Web] No confirmation for the sent action within 2.5s - re-armed.');
+    }, 2500);
     bagDrawer.classList.add('hidden');
     targetSelectModal.classList.add('hidden');
     moveTargetModal.classList.add('hidden');

@@ -326,10 +326,16 @@ const bridgeServer = net.createServer((socket) => {
                     } else if (parsed.actionType !== undefined && parsed.actionIndex !== undefined) {
                         // Relay browser actions that arrive via TCP (unused path)
                         mgbaSocket && mgbaSocket.write(line + '\n');
+                    } else if (parsed.type === 'actionApplied') {
+                        // Positive ACK from the Lua bridge (the action was
+                        // written into RAM). Relay it to the browser so its
+                        // send watchdog can confirm delivery.
+                        console.log('[P2 Server] From Lua: ' + line);
+                        broadcastToWebClients(line);
                     } else {
-                        // Diagnostics from the Lua bridge (actionApplied,
-                        // luaError, ...): log them so failures are visible
-                        // in the server log, never relay to the browser.
+                        // Other diagnostics from the Lua bridge (luaError,
+                        // ...): log them so failures are visible in the
+                        // server log, never relay to the browser.
                         console.log('[P2 Server] From Lua: ' + line);
                     }
                 } catch (e) {

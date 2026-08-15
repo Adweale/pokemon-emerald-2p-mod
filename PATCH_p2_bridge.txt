@@ -796,3 +796,52 @@ Cache buster v=23 -> v=24. Browser-only changes (no ROM rebuild). Trees
 synced + hash-verified. KEEP app.js + style.css in both trees in sync
 (app.js stays untracked in the pokeemerald tree - gitignore line 44).
 =============================================================================
+
+=============================================================================
+PATCH ROUND 11 - "ACTION SENT" SOFT-LOCK FIX (send watchdog + ACK relay)
+=============================================================================
+
+SYMPTOM: Intermittently, ONE click on a move/forfeit flips the banner to
+"ACTION SENT - WAITING FOR P1..." and locks the controls forever, even
+though the action never reached the ROM (the game stays at its prompt).
+Two clicks per move are structural (the engine prompts for an action, then
+for the move), so a single lost click must NOT strand the UI.
+
+ROOT CAUSE: There was no end-to-end confirmation path. The browser sent
+the action over WS, the server forwarded it to the Lua bridge over TCP,
+but nothing ever confirmed delivery to the browser:
+  - server.js sendActionToGBA(): when the mGBA socket was NOT connected
+    (Lua mid-reconnect, or a TCP write failure after a socket died), the
+    action was dropped after a console.warn - while the browser had
+    already shown "ACTION SENT" and cleared p2WaitingForInput.
+  - No retry, no timeout, no ACK: the game never broadcast a fresh
+    waiting=1 (the payload was unchanged, so the Lua's lastSentTurnState
+    dedupe suppressed further broadcasts) -> permanent lockout.
+
+FIX (browser + server, no ROM rebuild):
+  1. app.js sendAction(): a 2.5s watchdog (pendingActionTimer) arms after
+     every send. If NO message of any kind arrives back (no actionApplied
+     ACK, no state broadcast), it re-arms the controls: p2WaitingForInput
+     back to true, .disabled removed, banner "ACTION NOT RECEIVED -
+     CLICK AGAIN" so the player can simply click again.
+  2. app.js ws.onmessage(): ANY inbound message clears the watchdog.
+     Every healthy path produces one (actionApplied ACK, waiting=0/1
+     state, re-connect poll), so the watchdog only fires when the chain
+     is genuinely broken.
+  3. server.js TCP handler: the Lua's "actionApplied" line is now relayed
+     to all browser clients (was log-only) - the browser's definitive ACK
+     that the action was written into RAM.
+  4. No action queueing on reconnect: a queued stale action would be
+     consumed at the next prompt (fresh seq defeats the C-side re-arm
+     guard) and auto-play a phantom move. The watchdog re-arm is the
+     safe recovery.
+
+NOTE: 2.5s >> any healthy round trip (the engine's next broadcast lands
+within frames), so the watchdog cannot fire on a legitimately applied
+action. A pathological late-delivered action still resolves safely: the
+re-click lands at the move-phase prompt and is consumed as the move
+answer (same move slot - which is exactly what the player intended).
+
+Cache buster v=24 -> v=25. Browser+server changes (no ROM rebuild). Trees
+synced + hash-verified.
+=============================================================================
