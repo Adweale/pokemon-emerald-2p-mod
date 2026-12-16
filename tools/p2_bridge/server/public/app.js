@@ -1145,14 +1145,18 @@ function connectWebSocket() {
     ws.onmessage = (event) => {
         try {
             const data = JSON.parse(event.data);
-            // Any inbound message is proof the relay chain is alive: a sent
-            // action either gets ACKed (actionApplied), followed by a fresh
-            // state broadcast (waiting=0/1), or the Lua re-connected. Cancel
-            // the send watchdog so it only fires when NOTHING comes back.
-            if (pendingActionTimer !== null) {
+            const isReplay = data.replayed === true;
+
+            // Only clear the send watchdog on explicit delivery confirmation:
+            // an actionApplied ACK from Lua or a fresh non-replayed state
+            // broadcast. NEVER clear it on status(mgbaConnected:false), or a
+            // mid-click disconnect will strand the UI on "ACTION SENT".
+            if (pendingActionTimer !== null
+                && (data.type === 'actionApplied' || (data.type === 'state' && !isReplay))) {
                 clearTimeout(pendingActionTimer);
                 pendingActionTimer = null;
             }
+
             if (data.type === 'status') {
                 if (data.mgbaConnected) {
                     connEl.className = 'conn connected';
@@ -1161,34 +1165,34 @@ function connectWebSocket() {
                     connEl.className = 'conn waiting';
                     statusText.textContent = 'WAITING FOR mGBA...';
                 }
+            } else if (data.type === 'actionApplied') {
+                // Positive ACK from Lua bridge: RAM write succeeded.
+                return;
             } else if (data.type === 'state') {
                 connEl.className = 'conn connected';
                 statusText.textContent = 'mGBA CONNECTED';
 
-                // A REPLAYED snapshot (sent on reconnect) can carry a stale
-                // "waiting" flag from a previous session, so it must NEVER
-                // unlock controls or feed the log. The server always follows
-                // up with a fresh, non-replayed state via the Lua poll.
-                const isReplay = data.replayed === true;
-
-                // Battle lifecycle: the C bridge sets battleEnded=1 on the
-                // final "Player defeated/lost" line (streaming then stops)
-                // and resets it to 0 at the next battle start. The 1->0 edge
-                // means a fresh trainer battle began - clear the previous
-                // battle's log BEFORE the new battle's first message lands.
+                // Battle lifecycle: clear log & doubles leftovers on battleEnded 1->0 edge
                 if (!isReplay && prevBattleState
-                    && data.battleEnded === false && prevBattleState.battleEnded === true) {
+                    && !data.battleEnded && prevBattleState.battleEnded) {
                     clearLog();
                     lastLoggedTurn = 0;
+                    lastSeenSeq = -1;
                     resetSecondSlots();
                 }
 
-                // RAM event-driven logging: only log when the game confirmed
-                // a NEW message (msgSequenceId advanced). The UI never logs
-                // anything on button clicks.
+                // Reset resilience: if the ROM was reset or a save state loaded,
+                // msgSequenceId drops below lastSeenSeq; re-sync immediately.
                 if (!isReplay
                     && data.msgSequenceId !== undefined
-                    && data.msgSequenceId > lastSeenSeq
+                    && data.msgSequenceId < lastSeenSeq) {
+                    lastSeenSeq = -1;
+                }
+
+                // RAM event-driven logging on every fresh msgSequenceId change
+                if (!isReplay
+                    && data.msgSequenceId !== undefined
+                    && data.msgSequenceId !== lastSeenSeq
                     && data.lastMessage
                     && data.lastMessage.trim() !== '') {
                     appendTurnLog(data);
@@ -1241,20 +1245,19 @@ function connectWebSocket() {
 /* ---------- Actions ---------- */
 function sendAction(actionType, actionIndex, extra) {
     // Double-click lock: only ONE action per gP2WaitingForInput window.
-    // The flag is cleared the instant an action is sent, so a second click
-    // is rejected until the GBA broadcasts waiting=1 again.
     if (!p2WaitingForInput) return;
-    p2WaitingForInput = false;
-    controlsSection.classList.add('disabled');
+
+    // Check socket health BEFORE locking controls so offline clicks never strand the UI.
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        alert('Not connected to P2 Bridge Server!');
+        turnBanner.className = 'turn-banner active';
+        turnBanner.textContent = 'NOT CONNECTED TO BRIDGE SERVER - RETRY WHEN ONLINE';
         return;
     }
 
-    // Send IMMEDIATELY - no local logging, no optimistic state changes.
-    // The GBA unblocks (gP2WaitingForInput = 0) only when the Lua bridge
-    // writes this action into RAM. Confirmed battle text arrives via the
-    // state broadcast's msgSequenceId.
+    const wasForceSwitch = Boolean(currentBattleState && currentBattleState.forceSwitch);
+    p2WaitingForInput = false;
+    controlsSection.classList.add('disabled');
+
     const payload = { actionType, actionIndex, target: 0xFF };
     if (extra) {
         if (extra.targetPartyIndex !== undefined) payload.targetPartyIndex = extra.targetPartyIndex;
@@ -1267,18 +1270,21 @@ function sendAction(actionType, actionIndex, extra) {
     turnBanner.textContent = 'ACTION SENT - WAITING FOR P1...';
     partyDrawer.classList.add('hidden');
 
-    // Send watchdog: the action is only meaningful once the Lua bridge has
-    // written it into RAM (actionApplied ACK) and the engine has moved on
-    // (state broadcast). If neither arrives - e.g. the mGBA socket dropped
-    // the action mid-reconnect - re-arm the controls so the player can click
-    // again instead of being locked out behind a phantom "ACTION SENT".
+    // Send watchdog: re-arms the exact right control mode (normal turn vs forced switch)
+    // if neither actionApplied ACK nor fresh state arrives within 2.5s.
     if (pendingActionTimer !== null) clearTimeout(pendingActionTimer);
     pendingActionTimer = setTimeout(() => {
         pendingActionTimer = null;
         p2WaitingForInput = true;
-        controlsSection.classList.remove('disabled');
         turnBanner.className = 'turn-banner active';
-        turnBanner.textContent = 'ACTION NOT RECEIVED - CLICK AGAIN';
+        if (wasForceSwitch) {
+            controlsSection.classList.add('disabled');
+            partyDrawer.classList.remove('hidden');
+            turnBanner.textContent = 'SWITCH NOT RECEIVED - PICK A POKEMON AGAIN';
+        } else {
+            controlsSection.classList.remove('disabled');
+            turnBanner.textContent = 'ACTION NOT RECEIVED - CLICK AGAIN';
+        }
         console.warn('[P2 Web] No confirmation for the sent action within 2.5s - re-armed.');
     }, 2500);
     bagDrawer.classList.add('hidden');
@@ -1676,10 +1682,11 @@ const REVERSE_MOVE_NAMES = (() => {
 // always the one opponent, so appending it would be redundant).
 function annotateMoveTarget(gameText, rawText, state) {
     if (!state.isDoubleBattle) return gameText;
-    const m = /^(?:The opposing |Foe )?([A-Z][A-Z0-9' -]*?) used ([A-Z][A-Z' -]*?)!$/.exec(rawText.trim());
+    const m = /^(The opposing |Foe )?([A-Z][A-Z0-9' -]*?) used ([A-Z][A-Z' -]*?)!$/.exec(rawText.trim());
     if (!m) return gameText;
-    const userName = m[1].toUpperCase();
-    const moveId = REVERSE_MOVE_NAMES[m[2].toUpperCase()];
+    const hasFoePrefix = Boolean(m[1]);
+    const userName = m[2].toUpperCase();
+    const moveId = REVERSE_MOVE_NAMES[m[3].toUpperCase()];
     if (!moveId) return gameText;
 
     if (SELF_MOVE_IDS.has(moveId) || SKIP_TARGET_MOVE_IDS.has(moveId)) return gameText;
@@ -1688,32 +1695,47 @@ function annotateMoveTarget(gameText, rawText, state) {
     if (FIELD_ALL_MOVE_IDS.has(moveId)) return `${base} on the whole field!`;
     if (FIELD_OPP_MOVE_IDS.has(moveId)) return `${base} on the opponents' field!`;
 
-    // Single-target: resolve the user to one of the four active battlers.
-    // P1 battlers are 0 (left) and 2 (right); P2's are 3 (left) and 1 (right);
-    // facing pairs are 0<->3 and 2<->1. The waiting P2 mon is battler 3 when
-    // p1BattlerId is 0 (P1 left faces P2 left), otherwise battler 1.
+    // Resolve P1/P2 battler IDs -> species names on screen
     const waitBattler = state.p1BattlerId === 0 ? 3 : 1;
     const p2Partner = waitBattler === 3 ? 1 : 3;
     const p1Partner = state.p1BattlerId === 0 ? 2 : 0;
-    const p2Name = (state.p2MonSpecies ? speciesName(state.p2MonSpecies) : '').toUpperCase();
-    const p2Name2 = (state.p2MonSpecies2 ? speciesName(state.p2MonSpecies2) : '').toUpperCase();
-    const p1Name = (state.p1MonSpecies ? speciesName(state.p1MonSpecies) : '').toUpperCase();
-    const p1Name2 = (state.p1MonSpecies2 ? speciesName(state.p1MonSpecies2) : '').toUpperCase();
 
-    let userBattler = null;
-    if (p2Name && userName === p2Name) userBattler = waitBattler;
-    else if (p2Name2 && userName === p2Name2) userBattler = p2Partner;
-    else if (p1Name && userName === p1Name) userBattler = state.p1BattlerId;
-    else if (p1Name2 && userName === p1Name2) userBattler = p1Partner;
-    if (userBattler === null) return gameText;
+    function speciesForBattler(bId) {
+        if (bId === 0 || bId === 2) {
+            return bId === state.p1BattlerId ? state.p1MonSpecies : state.p1MonSpecies2;
+        }
+        return bId === waitBattler ? state.p2MonSpecies : state.p2MonSpecies2;
+    }
 
-    const targetBattler = { 0: 3, 2: 1, 1: 2, 3: 0 }[userBattler];
-    const targetSpecies = targetBattler === 0 || targetBattler === 2
-        ? (targetBattler === state.p1BattlerId ? state.p1MonSpecies : state.p1MonSpecies2)
-        : (targetBattler === waitBattler ? state.p2MonSpecies : state.p2MonSpecies2);
+    // 1. Prefer ROM-exported real target (handles cross-targets, ally hits & mirror matches)
+    let targetBattler = null;
+    if (state.lastMoveTarget !== undefined && state.lastMoveTarget !== null && state.lastMoveTarget <= 3) {
+        targetBattler = state.lastMoveTarget;
+    } else {
+        // 2. Fallback when connected to an older ROM without lastMoveTarget export:
+        //    use the "Foe " prefix (in GBA text, Foe = P2 side, no prefix = P1 side)
+        //    so mirror matches never misattribute P1 moves to P2.
+        const p2Name = (state.p2MonSpecies ? speciesName(state.p2MonSpecies) : '').toUpperCase();
+        const p2Name2 = (state.p2MonSpecies2 ? speciesName(state.p2MonSpecies2) : '').toUpperCase();
+        const p1Name = (state.p1MonSpecies ? speciesName(state.p1MonSpecies) : '').toUpperCase();
+        const p1Name2 = (state.p1MonSpecies2 ? speciesName(state.p1MonSpecies2) : '').toUpperCase();
+
+        let userBattler = null;
+        if (hasFoePrefix) {
+            if (p2Name && userName === p2Name) userBattler = waitBattler;
+            else if (p2Name2 && userName === p2Name2) userBattler = p2Partner;
+        } else {
+            if (p1Name && userName === p1Name) userBattler = state.p1BattlerId;
+            else if (p1Name2 && userName === p1Name2) userBattler = p1Partner;
+        }
+        if (userBattler === null) return gameText;
+        targetBattler = { 0: 3, 2: 1, 1: 2, 3: 0 }[userBattler];
+    }
+
+    const targetSpecies = speciesForBattler(targetBattler);
     const targetName = speciesName(targetSpecies);
     if (!targetName) return gameText;
-    const povTarget = targetBattler === 0 || targetBattler === 2 ? `The opposing ${targetName}` : targetName;
+    const povTarget = (targetBattler === 0 || targetBattler === 2) ? `The opposing ${targetName}` : targetName;
     return `${base} on ${povTarget}!`;
 }
 
