@@ -16,14 +16,15 @@
 #include "constants/species.h"
 
 /*
- * P2 Battle Bridge Source File
+ * P2 Battle Bridge Source File (Revamped 624-byte EWRAM Contract)
  * Shared RAM buffer definitions and state sync logic for mGBA bridge.
  *
  * NOTE (EWRAM NOLOAD): pokeemerald's linker script places the `ewram_data`
  * section with (NOLOAD), so EWRAM always boots zeroed and initializer values
  * are never applied at runtime. The "= 0" initializers are still REQUIRED:
  * without them agbcc emits COMMON symbols, which the linker places in IWRAM.
- * gP2ModeEnabled is enabled at runtime by the mGBA bridge (writes 1 on attach).
+ * gP2ModeEnabled is enabled at runtime by the mGBA bridge (writes 1 on attach)
+ * and by P2Bridge_Init at battle start.
  */
 
 EWRAM_DATA volatile u8 gP2WaitingForInput = 0;
@@ -32,32 +33,89 @@ EWRAM_DATA struct P2BattleState gP2StateBuffer = {0};
 EWRAM_DATA struct P2ActionResponse gP2ActionBuffer = {0};
 static EWRAM_DATA bool8 sP2ForfeitPending = 0;
 
+static void P2Bridge_CopyStr(char *dst, const char *src, u32 maxLen)
+{
+    u32 i;
+    if (maxLen == 0)
+        return;
+    for (i = 0; i < maxLen - 1 && src[i] != '\0'; i++)
+        dst[i] = src[i];
+    dst[i] = '\0';
+}
+
+/* Convert Gen 3 STATUS1_* bitmask to explicit NUL-terminated wire string so
+ * the browser never interprets raw status bits. */
+static void P2Bridge_GetStatusString(u32 status1, char *dst, u32 dstSize)
+{
+    if (status1 & STATUS1_SLEEP)
+        P2Bridge_CopyStr(dst, "SLP", dstSize);
+    else if (status1 & STATUS1_PSN_ANY)
+        P2Bridge_CopyStr(dst, "PSN", dstSize);
+    else if (status1 & STATUS1_BURN)
+        P2Bridge_CopyStr(dst, "BRN", dstSize);
+    else if (status1 & STATUS1_FREEZE)
+        P2Bridge_CopyStr(dst, "FRZ", dstSize);
+    else if (status1 & STATUS1_PARALYSIS)
+        P2Bridge_CopyStr(dst, "PAR", dstSize);
+    else
+        P2Bridge_CopyStr(dst, "NONE", dstSize);
+}
+
+static void P2Bridge_ClearDoublesState(void)
+{
+    u8 i;
+
+    gP2StateBuffer.isDoubleBattle = 0;
+    gP2StateBuffer.p2MonIndex2 = P2_TARGET_AUTO;
+    P2Bridge_CopyStr(gP2StateBuffer.p2StatusCond2, "NONE", sizeof(gP2StateBuffer.p2StatusCond2));
+    gP2StateBuffer.p2MonSpecies2 = 0;
+    gP2StateBuffer.p2MonCurrentHP2 = 0;
+    gP2StateBuffer.p2MonMaxHP2 = 0;
+    for (i = 0; i < MAX_MON_MOVES; i++)
+    {
+        gP2StateBuffer.p2Moves2[i] = MOVE_NONE;
+        gP2StateBuffer.p2PP2[i] = 0;
+    }
+    gP2StateBuffer.p2Level2 = 0;
+    gP2StateBuffer.p2Gender2 = MON_GENDERLESS;
+    gP2StateBuffer.p1MonSpecies2 = 0;
+    gP2StateBuffer.p1MonCurrentHP2 = 0;
+    gP2StateBuffer.p1MonMaxHP2 = 0;
+    P2Bridge_CopyStr(gP2StateBuffer.p1StatusCond2, "NONE", sizeof(gP2StateBuffer.p1StatusCond2));
+    gP2StateBuffer.p1Level2 = 0;
+    gP2StateBuffer.p1Gender2 = MON_GENDERLESS;
+    gP2StateBuffer.p1BattlerId = P2_TARGET_AUTO;
+    gP2StateBuffer.p1BattlerId2 = P2_TARGET_AUTO;
+}
+
 void P2Bridge_Init(void)
 {
     gP2WaitingForInput = 0;
     gP2ModeEnabled = 1;
-    gP2ActionBuffer.actionType = 0;
+    gP2ActionBuffer.actionType = P2_ACTION_MOVE;
     gP2ActionBuffer.actionIndex = 0;
+    gP2ActionBuffer.targetPartyIndex = P2_TARGET_AUTO;
+    gP2ActionBuffer.moveTarget = P2_TARGET_AUTO;
+    gP2ActionBuffer.itemId = ITEM_NONE;
     gP2StateBuffer.battleEnded = 0;
+    gP2StateBuffer.itemTargetSlot = P2_TARGET_AUTO;
+    gP2StateBuffer.forceSwitch = 0;
+    gP2StateBuffer.lastMoveAttacker = P2_TARGET_AUTO;
+    gP2StateBuffer.lastMoveTarget = P2_TARGET_AUTO;
+    P2Bridge_ClearDoublesState();
     sP2ForfeitPending = FALSE;
-    /* The state's published turnCount only refreshes at P2's decision point
-     * (P2Bridge_UpdateState), so it would otherwise carry the previous
-     * battle's stale value through the intro. Zero it here so the browser
-     * sees turnCount=0 during intro lines and logs "--- Turn 1 ---" on the
-     * first real message of the new battle. */
+
+    /* Zero turnCount here so intro lines broadcast turnCount=0 and the browser
+     * logs "--- Turn 1 ---" on the first real message of the new battle. */
     gP2StateBuffer.turnCount = 0;
-    /* The engine never zeroes gBattleResults between battles, so the turn
-     * counter keeps counting across them. Reset it here (called from
-     * SetControllerToOpponent, once per battle start) so the browser log
-     * restarts at Turn 1 for every new battle. */
+
+    /* The engine never zeroes gBattleResults between battles; reset here (once
+     * per battle start in SetControllerToOpponent) so turns restart at 1. */
     gBattleResults.battleTurnCounter = 0;
 }
 
-/* This build uses INTERNAL species IDs (e.g. SPECIES_TREECKO == 277), which are
- * indexes into gSpeciesInfo, NOT national dex numbers. Convert to the national
- * dex ID before publishing, so the browser can name/sprite them via PokeAPI.
- * NOTE: SpeciesToPokedexNum() returns HOENN dex numbers until the National Dex
- * is unlocked, so use SpeciesToNationalPokedexNum() explicitly. */
+/* pokeemerald uses INTERNAL species IDs (e.g. SPECIES_TREECKO == 277). Convert
+ * explicitly to National Dex ID so the browser resolves names/sprites cleanly. */
 static u16 P2Bridge_NationalSpecies(u16 species)
 {
     if (species == SPECIES_NONE || species == SPECIES_EGG || species >= NUM_SPECIES)
@@ -65,13 +123,7 @@ static u16 P2Bridge_NationalSpecies(u16 species)
     return SpeciesToNationalPokedexNum(species);
 }
 
-/* GBA font (charmap.txt) -> ASCII for the printable battle-text range.
- * Verified in this build's charmap: 0x00 space, 0xA1-0xAA '0'-'9',
- * 0xAB '!' 0xAC '?' 0xAD '.' 0xAE '-' 0xB4 '\'' 0xB8 ',' 0xB9 '-' 0xBA '/'
- * 0xBB-0xD4 'A'-'Z' 0xD5-0xEE 'a'-'z' 0xF0 ':' 0x2D '&' 0x2E '+' 0x35 '='
- * 0x36 ';' 0x5B '%' 0x5C '(' 0x5D ')' 0x85 '<' 0x86 '>'.
- * Everything else (control codes, accented glyphs) degrades to a space so
- * the browser log never receives raw GBA encoding. */
+/* GBA font (charmap.txt) -> printable ASCII conversion. */
 static u8 P2Bridge_GbaToAscii(u8 c)
 {
     switch (c)
@@ -117,24 +169,24 @@ static u8 P2Bridge_GbaToAscii(u8 c)
     }
 }
 
-static bool8 P2Bridge_StartsWith(const u8 *s, const u8 *prefix)
+static bool8 P2Bridge_StartsWith(const u8 *s, const char *prefix)
 {
     u32 i;
     for (i = 0; prefix[i] != '\0'; i++)
     {
-        if (s[i] != prefix[i])
+        if (s[i] != (u8)prefix[i])
             return FALSE;
     }
     return TRUE;
 }
 
-static bool8 P2Bridge_Contains(const u8 *s, const u8 *needle)
+static bool8 P2Bridge_Contains(const u8 *s, const char *needle)
 {
     u32 i;
     u32 j;
     for (i = 0; s[i] != '\0'; i++)
     {
-        for (j = 0; needle[j] != '\0' && s[i + j] == needle[j]; j++)
+        for (j = 0; needle[j] != '\0' && s[i + j] == (u8)needle[j]; j++)
             ;
         if (needle[j] == '\0')
             return TRUE;
@@ -142,74 +194,182 @@ static bool8 P2Bridge_Contains(const u8 *s, const u8 *needle)
     return FALSE;
 }
 
-/* Called after every battle string is expanded for display (hooked into
- * BattleStringExpandPlaceholdersToDisplayedString). Reads ONLY the fully
- * expanded gDisplayedStringBattle (NEVER the raw gBattleTextBuff templates),
- * converts the GBA font encoding to plain ASCII, filters out everything P2
- * must not see, and bumps msgSequenceId ONLY when the text changed so the
- * browser can dedupe by sequence.
+static void P2Bridge_BumpMsgSeq(void)
+{
+    /* Rolling 1..0xFFFF counter (skips 0 so initial/reset state is distinct). */
+    if (gP2StateBuffer.msgSequenceId >= 0xFFFF)
+        gP2StateBuffer.msgSequenceId = 1;
+    else
+        gP2StateBuffer.msgSequenceId++;
+}
+
+/*
+ * Called after every battle string is expanded for display (hooked into
+ * BattleStringExpandPlaceholdersToDisplayedString).
  *
- * The following strings are NEVER streamed to P2:
- *  - every string from non-trainer battles (wild battles, links, the
- *    post-battle overworld) - only real trainer battles are shown,
- *  - the "What will X do?" action-selection prompt (Player 1 UI text),
- *  - everything after the battle-end latch trips: EXP gains, level-ups,
- *    learned moves, prize money and the trainer's post-battle dialogue
- *    would reveal the opponent's team progression, so after the final
- *    "Player defeated/lost ..." line the bridge goes dark. */
+ * Fixes vs. original bridge:
+ *  1. Unconditional msgSequenceId bump (never content-dedupes repeated lines
+ *     like consecutive Tackles or identical recoil/weather hits).
+ *  2. Player-name-agnostic battle-end detection: relies on gBattleOutcome != 0
+ *     combined with victory/defeat message markers rather than hardcoding the
+ *     trainer name "Player", so custom trainer names (May, Brendan, etc.)
+ *     still latch shut and hide post-battle EXP/prize strings cleanly.
+ *  3. Exports real gBattlerAttacker and gBattlerTarget whenever a move-use
+ *     line is rendered so double-battle logs show the true target even on
+ *     cross-targets and mirror matches.
+ */
 void P2Bridge_CaptureMessage(void)
 {
     u32 j;
     const u8 *src = gDisplayedStringBattle;
     u8 ascii[129];
-    bool8 changed = FALSE;
+    bool8 isEndBanner = FALSE;
 
-    /* Wild battles, link battles, the overworld etc. are never streamed. */
     if (!(gBattleTypeFlags & BATTLE_TYPE_TRAINER))
         return;
 
-    /* Battle-end latch. Reset by P2Bridge_Init at the next battle start
-     * (the browser sees the 1->0 edge and clears the log for the new fight). */
     if (gP2StateBuffer.battleEnded)
         return;
 
-    /* NOTE: in this build's charmap, space is 0x00 - so the string can only
-     * be terminated by 0xFF (EOS), never 0x00. */
+    /* In pokeemerald's charmap space is 0x00, so strings terminate at 0xFF (EOS). */
     for (j = 0; j < 127 && src[j] != 0xFF; j++)
-    {
         ascii[j] = P2Bridge_GbaToAscii(src[j]);
-    }
     ascii[j] = '\0';
+
+    if (j == 0)
+        return;
 
     /* P1's action-selection prompt is not for P2's eyes. */
     if (P2Bridge_StartsWith(ascii, "What will "))
         return;
 
-    /* P2-hidden reward strings (belt and suspenders - the latch above
-     * normally trips before these render, e.g. for link-battle variants). */
+    /* Hide P1 reward / progression strings (belt-and-suspenders before latch). */
     if (P2Bridge_Contains(ascii, "EXP. Points!")
         || P2Bridge_Contains(ascii, "grew to LV.")
         || P2Bridge_Contains(ascii, " learned ")
-        || P2Bridge_Contains(ascii, "for winning!"))
+        || P2Bridge_Contains(ascii, "for winning!")
+        || P2Bridge_Contains(ascii, "paid out"))
         return;
 
-    /* End-of-battle detection: still log this final line, then latch shut. */
-    if (P2Bridge_StartsWith(ascii, "Player defeated ")
-        || P2Bridge_StartsWith(ascii, "Player lost against "))
-        gP2StateBuffer.battleEnded = TRUE;
+    /* Player-name-agnostic end-of-battle detection: log the final outcome
+     * banner once, then latch shut so post-battle dialogue/EXP stay hidden. */
+    if (gBattleOutcome != 0
+        && (P2Bridge_Contains(ascii, " defeated ")
+            || P2Bridge_Contains(ascii, " lost against ")
+            || P2Bridge_Contains(ascii, " lost to ")
+            || P2Bridge_Contains(ascii, " whited out")
+            || P2Bridge_Contains(ascii, " scurried ")
+            || P2Bridge_Contains(ascii, " forfeited ")))
+    {
+        isEndBanner = TRUE;
+    }
+    else if (P2Bridge_Contains(ascii, " defeated ")
+             || P2Bridge_Contains(ascii, " lost against "))
+    {
+        isEndBanner = TRUE;
+    }
+
+    /* Export real move attacker/target for accurate doubles target logging. */
+    if (P2Bridge_Contains(ascii, " used "))
+    {
+        gP2StateBuffer.lastMoveAttacker = (gBattlerAttacker < MAX_BATTLERS_COUNT)
+            ? gBattlerAttacker : P2_TARGET_AUTO;
+        gP2StateBuffer.lastMoveTarget = (gBattlerTarget < MAX_BATTLERS_COUNT)
+            ? gBattlerTarget : P2_TARGET_AUTO;
+    }
+    else
+    {
+        gP2StateBuffer.lastMoveAttacker = P2_TARGET_AUTO;
+        gP2StateBuffer.lastMoveTarget = P2_TARGET_AUTO;
+    }
 
     for (j = 0; ascii[j] != '\0'; j++)
-    {
-        if (gP2StateBuffer.lastMessage[j] != ascii[j])
-            changed = TRUE;
-        gP2StateBuffer.lastMessage[j] = ascii[j];
-    }
-    if (gP2StateBuffer.lastMessage[j] != '\0')
-        changed = TRUE;
+        gP2StateBuffer.lastMessage[j] = (char)ascii[j];
     gP2StateBuffer.lastMessage[j] = '\0';
 
-    if (changed && gP2StateBuffer.msgSequenceId < 0xFFFF)
-        gP2StateBuffer.msgSequenceId++;
+    if (isEndBanner)
+        gP2StateBuffer.battleEnded = TRUE;
+
+    P2Bridge_BumpMsgSeq();
+}
+
+/* Fill the 6x60-byte P2 party inspection table from gEnemyParty. */
+static void P2Bridge_FillPartyData(void)
+{
+    u8 i;
+    u8 m;
+
+    for (i = 0; i < PARTY_SIZE; i++)
+    {
+        struct Pokemon *mon = &gEnemyParty[i];
+        struct P2PartyMember *dst = &gP2StateBuffer.partyData[i];
+        u16 internalSpecies = GetMonData(mon, MON_DATA_SPECIES, NULL);
+
+        if (internalSpecies == SPECIES_NONE || GetMonData(mon, MON_DATA_IS_EGG, NULL))
+        {
+            dst->species = 0;
+            dst->level = 0;
+            dst->gender = MON_GENDERLESS;
+            dst->curHP = 0;
+            dst->maxHP = 0;
+            dst->status = 0;
+            for (m = 0; m < 6; m++)
+                dst->stats[m] = 0;
+            for (m = 0; m < MAX_MON_MOVES; m++)
+            {
+                dst->moves[m] = MOVE_NONE;
+                dst->pp[m] = 0;
+                dst->ppMax[m] = 0;
+                dst->types[m] = 0;
+                dst->powers[m] = 0;
+                dst->accuracy[m] = 0;
+            }
+            dst->pad[0] = 0;
+            dst->pad[1] = 0;
+            continue;
+        }
+
+        dst->species = P2Bridge_NationalSpecies(internalSpecies);
+        dst->level = (u8)GetMonData(mon, MON_DATA_LEVEL, NULL);
+        dst->gender = GetGenderFromSpeciesAndPersonality(
+            internalSpecies, GetMonData(mon, MON_DATA_PERSONALITY, NULL));
+        dst->curHP = (u16)GetMonData(mon, MON_DATA_HP, NULL);
+        dst->maxHP = (u16)GetMonData(mon, MON_DATA_MAX_HP, NULL);
+        dst->status = (u16)(GetMonData(mon, MON_DATA_STATUS, NULL) & 0xFFFF);
+
+        /* Internal pokeemerald order: [HP, Atk, Def, Spe, SpA, SpD] */
+        dst->stats[0] = dst->maxHP;
+        dst->stats[1] = (u16)GetMonData(mon, MON_DATA_ATK, NULL);
+        dst->stats[2] = (u16)GetMonData(mon, MON_DATA_DEF, NULL);
+        dst->stats[3] = (u16)GetMonData(mon, MON_DATA_SPEED, NULL);
+        dst->stats[4] = (u16)GetMonData(mon, MON_DATA_SPATK, NULL);
+        dst->stats[5] = (u16)GetMonData(mon, MON_DATA_SPDEF, NULL);
+
+        for (m = 0; m < MAX_MON_MOVES; m++)
+        {
+            u16 moveId = (u16)GetMonData(mon, MON_DATA_MOVE1 + m, NULL);
+            u8 ppBonuses = (u8)GetMonData(mon, MON_DATA_PP_BONUSES, NULL);
+            dst->moves[m] = moveId;
+            if (moveId != MOVE_NONE && moveId < MOVES_COUNT)
+            {
+                dst->pp[m] = (u8)GetMonData(mon, MON_DATA_PP1 + m, NULL);
+                dst->ppMax[m] = CalculatePPWithBonus(moveId, ppBonuses, m);
+                dst->types[m] = gBattleMoves[moveId].type;
+                dst->powers[m] = gBattleMoves[moveId].power;
+                dst->accuracy[m] = gBattleMoves[moveId].accuracy;
+            }
+            else
+            {
+                dst->pp[m] = 0;
+                dst->ppMax[m] = 0;
+                dst->types[m] = 0;
+                dst->powers[m] = 0;
+                dst->accuracy[m] = 0;
+            }
+        }
+        dst->pad[0] = 0;
+        dst->pad[1] = 0;
+    }
 }
 
 void P2Bridge_UpdateState(u8 battlerId)
@@ -225,24 +385,21 @@ void P2Bridge_UpdateState(u8 battlerId)
     u16 p2InternalSpecies;
     u16 p1InternalSpecies;
 
-    /* Party mon indexes (gBattlerPartyIndexes maps battler -> party slot).
-     * Odd battler ids are the opponent side (enemy party). */
+    /* Party mon pointers (odd battler IDs are the opponent side). */
     p2PartyMon = (battlerId & 1) ? &gEnemyParty[gBattlerPartyIndexes[battlerId]]
                                  : &gPlayerParty[gBattlerPartyIndexes[battlerId]];
     p1PartyMon = (p1Battler & 1) ? &gEnemyParty[gBattlerPartyIndexes[p1Battler]]
                                  : &gPlayerParty[gBattlerPartyIndexes[p1Battler]];
 
-    /* Species via GetMonData: gBattleMons[].species is not guaranteed to be
-     * the visible species id, but party data always is. Convert to national.
-     * The internal species is kept for gender derivation. */
     p2InternalSpecies = GetMonData(p2PartyMon, MON_DATA_SPECIES, NULL);
     p1InternalSpecies = GetMonData(p1PartyMon, MON_DATA_SPECIES, NULL);
     p2Species = P2Bridge_NationalSpecies(p2InternalSpecies);
     p1Species = P2Bridge_NationalSpecies(p1InternalSpecies);
 
-    /* Active P2 Mon */
+    /* Active (waiting) P2 Mon */
     gP2StateBuffer.p2MonIndex = gBattlerPartyIndexes[battlerId];
-    gP2StateBuffer.p2StatusCond = (u8)p2Mon->status1;
+    P2Bridge_GetStatusString(p2Mon->status1, gP2StateBuffer.p2StatusCond,
+                             sizeof(gP2StateBuffer.p2StatusCond));
     gP2StateBuffer.p2MonSpecies = p2Species;
     gP2StateBuffer.p2MonCurrentHP = p2Mon->hp;
     gP2StateBuffer.p2MonMaxHP = p2Mon->maxHP;
@@ -253,7 +410,7 @@ void P2Bridge_UpdateState(u8 battlerId)
         gP2StateBuffer.p2PP[i] = p2Mon->pp[i];
     }
 
-    /* P2 Party */
+    /* P2 Party summary arrays */
     for (i = 0; i < PARTY_SIZE; i++)
     {
         struct Pokemon *mon = &gEnemyParty[i];
@@ -274,32 +431,25 @@ void P2Bridge_UpdateState(u8 battlerId)
         }
     }
 
-    /* Active P1 Mon */
+    /* Active facing P1 Mon */
     gP2StateBuffer.p1MonSpecies = (u8)(p1Species & 0xFF);
     gP2StateBuffer.p1MonSpeciesFull = p1Species;
     gP2StateBuffer.p1MonCurrentHP = p1Mon->hp;
     gP2StateBuffer.p1MonMaxHP = p1Mon->maxHP;
-    gP2StateBuffer.p1StatusCond = (u8)p1Mon->status1;
+    P2Bridge_GetStatusString(p1Mon->status1, gP2StateBuffer.p1StatusCond,
+                             sizeof(gP2StateBuffer.p1StatusCond));
 
-    /* Levels / genders from party data (gender derived from personality) */
     gP2StateBuffer.p1Level = (u8)GetMonData(p1PartyMon, MON_DATA_LEVEL, NULL);
     gP2StateBuffer.p2Level = (u8)GetMonData(p2PartyMon, MON_DATA_LEVEL, NULL);
-    gP2StateBuffer.p1Gender = GetGenderFromSpeciesAndPersonality(p1InternalSpecies,
-        GetMonData(p1PartyMon, MON_DATA_PERSONALITY, NULL));
-    gP2StateBuffer.p2Gender = GetGenderFromSpeciesAndPersonality(p2InternalSpecies,
-        GetMonData(p2PartyMon, MON_DATA_PERSONALITY, NULL));
+    gP2StateBuffer.p1Gender = GetGenderFromSpeciesAndPersonality(
+        p1InternalSpecies, GetMonData(p1PartyMon, MON_DATA_PERSONALITY, NULL));
+    gP2StateBuffer.p2Gender = GetGenderFromSpeciesAndPersonality(
+        p2InternalSpecies, GetMonData(p2PartyMon, MON_DATA_PERSONALITY, NULL));
 
-    /* Turn counter: the game's own per-turn counter (incremented once per turn).
- * The hook fires at the START of P2's decision, so display turn = counter + 1. */
+    /* Turn counter: hook fires at start of P2 decision, so display turn = +1. */
     gP2StateBuffer.turnCount = gBattleResults.battleTurnCounter + 1;
 
-    /* Last battle message: normally captured at render time via
-     * P2Bridge_CaptureMessage (hooked into the string expander). Re-capture
-     * here at the decision point so late polling still sees the most recent
-     * text; the sequence only advances when the text actually changed. */
-    P2Bridge_CaptureMessage();
-
-    /* P1 Party alive count (human side; per-slot data is not transmitted) */
+    /* P1 Party alive count (human side; per-slot data is never transmitted). */
     gP2StateBuffer.p1PartyAlive = 0;
     for (i = 0; i < PARTY_SIZE; i++)
     {
@@ -310,9 +460,7 @@ void P2Bridge_UpdateState(u8 battlerId)
         }
     }
 
-    /* Opponent trainer bag: the live consumed inventory (battleHistory's
-     * compacted trainerItems list, ITEM_NONE = empty slot) so the browser's
-     * bag panel always reflects what the engine still holds. */
+    /* Opponent trainer live bag */
     if ((gBattleTypeFlags & BATTLE_TYPE_TRAINER) && gBattleResources->battleHistory != NULL)
     {
         for (i = 0; i < MAX_TRAINER_ITEMS; i++)
@@ -323,6 +471,84 @@ void P2Bridge_UpdateState(u8 battlerId)
         for (i = 0; i < MAX_TRAINER_ITEMS; i++)
             gP2StateBuffer.availableItems[i] = ITEM_NONE;
     }
+
+    /* Double battle partner blocks */
+    if (gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
+    {
+        u8 p2Partner = BATTLE_PARTNER(battlerId);
+        u8 p1Partner = BATTLE_PARTNER(p1Battler);
+        struct BattlePokemon *p2Mon2 = &gBattleMons[p2Partner];
+        struct BattlePokemon *p1Mon2 = &gBattleMons[p1Partner];
+        struct Pokemon *p2Party2 = &gEnemyParty[gBattlerPartyIndexes[p2Partner]];
+        struct Pokemon *p1Party2 = &gPlayerParty[gBattlerPartyIndexes[p1Partner]];
+        u16 p2IntSp2 = GetMonData(p2Party2, MON_DATA_SPECIES, NULL);
+        u16 p1IntSp2 = GetMonData(p1Party2, MON_DATA_SPECIES, NULL);
+
+        gP2StateBuffer.isDoubleBattle = 1;
+        gP2StateBuffer.p1BattlerId = p1Battler;
+        gP2StateBuffer.p1BattlerId2 = p1Partner;
+
+        if (!(gAbsentBattlerFlags & gBitTable[p2Partner]) && p2IntSp2 != SPECIES_NONE)
+        {
+            gP2StateBuffer.p2MonIndex2 = gBattlerPartyIndexes[p2Partner];
+            P2Bridge_GetStatusString(p2Mon2->status1, gP2StateBuffer.p2StatusCond2,
+                                     sizeof(gP2StateBuffer.p2StatusCond2));
+            gP2StateBuffer.p2MonSpecies2 = P2Bridge_NationalSpecies(p2IntSp2);
+            gP2StateBuffer.p2MonCurrentHP2 = p2Mon2->hp;
+            gP2StateBuffer.p2MonMaxHP2 = p2Mon2->maxHP;
+            for (i = 0; i < MAX_MON_MOVES; i++)
+            {
+                gP2StateBuffer.p2Moves2[i] = p2Mon2->moves[i];
+                gP2StateBuffer.p2PP2[i] = p2Mon2->pp[i];
+            }
+            gP2StateBuffer.p2Level2 = (u8)GetMonData(p2Party2, MON_DATA_LEVEL, NULL);
+            gP2StateBuffer.p2Gender2 = GetGenderFromSpeciesAndPersonality(
+                p2IntSp2, GetMonData(p2Party2, MON_DATA_PERSONALITY, NULL));
+        }
+        else
+        {
+            gP2StateBuffer.p2MonIndex2 = P2_TARGET_AUTO;
+            P2Bridge_CopyStr(gP2StateBuffer.p2StatusCond2, "NONE", sizeof(gP2StateBuffer.p2StatusCond2));
+            gP2StateBuffer.p2MonSpecies2 = 0;
+            gP2StateBuffer.p2MonCurrentHP2 = 0;
+            gP2StateBuffer.p2MonMaxHP2 = 0;
+            for (i = 0; i < MAX_MON_MOVES; i++)
+            {
+                gP2StateBuffer.p2Moves2[i] = MOVE_NONE;
+                gP2StateBuffer.p2PP2[i] = 0;
+            }
+            gP2StateBuffer.p2Level2 = 0;
+            gP2StateBuffer.p2Gender2 = MON_GENDERLESS;
+        }
+
+        if (!(gAbsentBattlerFlags & gBitTable[p1Partner]) && p1IntSp2 != SPECIES_NONE)
+        {
+            gP2StateBuffer.p1MonSpecies2 = P2Bridge_NationalSpecies(p1IntSp2);
+            gP2StateBuffer.p1MonCurrentHP2 = p1Mon2->hp;
+            gP2StateBuffer.p1MonMaxHP2 = p1Mon2->maxHP;
+            P2Bridge_GetStatusString(p1Mon2->status1, gP2StateBuffer.p1StatusCond2,
+                                     sizeof(gP2StateBuffer.p1StatusCond2));
+            gP2StateBuffer.p1Level2 = (u8)GetMonData(p1Party2, MON_DATA_LEVEL, NULL);
+            gP2StateBuffer.p1Gender2 = GetGenderFromSpeciesAndPersonality(
+                p1IntSp2, GetMonData(p1Party2, MON_DATA_PERSONALITY, NULL));
+        }
+        else
+        {
+            gP2StateBuffer.p1MonSpecies2 = 0;
+            gP2StateBuffer.p1MonCurrentHP2 = 0;
+            gP2StateBuffer.p1MonMaxHP2 = 0;
+            P2Bridge_CopyStr(gP2StateBuffer.p1StatusCond2, "NONE", sizeof(gP2StateBuffer.p1StatusCond2));
+            gP2StateBuffer.p1Level2 = 0;
+            gP2StateBuffer.p1Gender2 = MON_GENDERLESS;
+        }
+    }
+    else
+    {
+        P2Bridge_ClearDoublesState();
+    }
+
+    /* Full 6-slot P2 party inspection table */
+    P2Bridge_FillPartyData();
 }
 
 bool8 P2Bridge_IsWaitingForInput(void)
@@ -335,10 +561,7 @@ void P2Bridge_ClearWaiting(void)
     gP2WaitingForInput = 0;
 }
 
-/* Classify a trainer-bag item into the AI's item-type enum (mirrors
- * GetAI_ItemType). The engine picks the opponent's item-use battle script
- * from gBattlescriptsForUsingItem[AI_itemType] (index 1..5; AI_ITEM_NOT_RECOGNIZABLE
- * has no script entry), so anything unrecognized degrades to an X item. */
+/* Classify a trainer-bag item into the AI's item-type enum (mirrors GetAI_ItemType). */
 static u8 P2Bridge_ItemActionType(u16 item)
 {
     const u8 *effect;
@@ -367,15 +590,65 @@ static u8 P2Bridge_ItemActionType(u16 item)
     return AI_ITEM_X_STAT;
 }
 
-/* Use a bag item on the given battler. Mirrors the AI's item flow exactly
- * (battle_ai_switch_items.c): the choice is announced via chosenItem (the
- * engine fetches it back through the CONTROLLER_OPENBAG round trip),
- * AI_itemType/AI_itemFlags select the run script, and the slot is consumed
- * from the live list so the exported bag stays honest. Returns FALSE when
- * the request cannot be honoured (caller then falls back to a move). */
-bool8 P2Bridge_UseItem(u8 battlerId, u8 slotIndex)
+/* Validate whether a bench party slot is a legal target for the chosen item. */
+static bool8 P2Bridge_ValidateBenchTarget(u16 item, u8 targetPartyIndex)
+{
+    struct Pokemon *mon;
+    const u8 *effect;
+    u16 curHP;
+    u16 maxHP;
+    u32 status;
+
+    if (targetPartyIndex >= PARTY_SIZE)
+        return FALSE;
+
+    mon = &gEnemyParty[targetPartyIndex];
+    if (GetMonData(mon, MON_DATA_SPECIES, NULL) == SPECIES_NONE
+        || GetMonData(mon, MON_DATA_IS_EGG, NULL))
+        return FALSE;
+
+    curHP = GetMonData(mon, MON_DATA_HP, NULL);
+    maxHP = GetMonData(mon, MON_DATA_MAX_HP, NULL);
+    status = GetMonData(mon, MON_DATA_STATUS, NULL);
+
+    if (!ITEM_HAS_EFFECT(item))
+        return FALSE;
+    effect = gItemEffectTable[item - ITEM_POTION];
+    if (effect == NULL)
+        return FALSE;
+
+    /* Revive items require a fainted mon (0 HP). */
+    if (effect[4] & ITEM4_REVIVE)
+        return (curHP == 0);
+
+    /* Non-revive bench items require a living mon. */
+    if (curHP == 0)
+        return FALSE;
+
+    if (item == ITEM_FULL_RESTORE)
+        return (curHP < maxHP || status != 0);
+    if (effect[4] & ITEM4_HEAL_HP)
+        return (curHP < maxHP);
+    if (effect[3] & ITEM3_STATUS_ALL)
+        return (status != 0);
+    if (effect[4] & (ITEM4_HEAL_PP_ONE | ITEM4_HEAL_PP_ALL))
+        return TRUE;
+
+    return FALSE;
+}
+
+/*
+ * Use a bag item on the active battler (targetPartyIndex == 0xFF or equals the
+ * active mon's party slot) or on a validated bench party member.
+ *
+ * Reclassifying targetPartyIndex == gBattlerPartyIndexes[battlerId] back to
+ * P2_TARGET_AUTO (0xFF) prevents the Full Restore active-mon HP desync bug
+ * where the item script would heal gEnemyParty[slot] instead of gBattleMons.
+ */
+bool8 P2Bridge_UseItem(u8 battlerId, u8 slotIndex, u8 targetPartyIndex, u16 expectedItemId)
 {
     u16 item;
+    u8 activeSlot;
 
     if (!(gBattleTypeFlags & BATTLE_TYPE_TRAINER)
         || gBattleResources->battleHistory == NULL
@@ -386,6 +659,24 @@ bool8 P2Bridge_UseItem(u8 battlerId, u8 slotIndex)
     if (item == ITEM_NONE)
         return FALSE;
 
+    if (expectedItemId != ITEM_NONE && item != expectedItemId)
+        return FALSE;
+
+    activeSlot = gBattlerPartyIndexes[battlerId];
+    if (targetPartyIndex == activeSlot)
+        targetPartyIndex = P2_TARGET_AUTO;
+
+    if (targetPartyIndex != P2_TARGET_AUTO)
+    {
+        if (!P2Bridge_ValidateBenchTarget(item, targetPartyIndex))
+            return FALSE;
+        gP2StateBuffer.itemTargetSlot = targetPartyIndex;
+    }
+    else
+    {
+        gP2StateBuffer.itemTargetSlot = P2_TARGET_AUTO;
+    }
+
     *(gBattleStruct->chosenItem + (battlerId / 2) * 2) = item;
     *(gBattleStruct->AI_itemType + battlerId / 2) = P2Bridge_ItemActionType(item);
     *(gBattleStruct->AI_itemFlags + battlerId / 2) = 0;
@@ -394,36 +685,22 @@ bool8 P2Bridge_UseItem(u8 battlerId, u8 slotIndex)
     return TRUE;
 }
 
+u8 P2Bridge_ConsumeItemTargetSlot(void)
+{
+    u8 slot = gP2StateBuffer.itemTargetSlot;
+    gP2StateBuffer.itemTargetSlot = P2_TARGET_AUTO;
+    return slot;
+}
+
 bool8 P2Bridge_IsForfeitPending(void)
 {
     return sP2ForfeitPending;
 }
 
-/* Player 2 forfeits the battle. The "Player 2 has forfeited the battle!" line
- * (same wording as the in-game STRINGID_P2_FORFEITED text) is routed through
- * the string expander so the capture hook (which runs while the latch is
- * still clear) streams it into P2's browser log, then the battle-end latch
- * trips. The later in-game print of the same line runs inside the win script
- * while the latch is already dark, so the seq-gated capture never logs it a
- * second time.
- *
- * P1 wins on the engine's own machinery: we set gBattleOutcome = B_OUTCOME_WON
- * directly. The turn loop (RunTurnActionsFunctions/BattleTurnPassed) sees a
- * non-zero outcome and routes to sEndTurnFuncsTable[WON] = HandleEndTurn_BattleWon,
- * which plays P1's normal victory (win flag included) and returns to the
- * overworld.
- *
- * A direct assignment is safe despite checkteamslost's |= semantics: it only
- * ORs in B_OUTCOME_LOST when the PLAYER's team totals 0 HP - which cannot
- * happen while the game is still prompting for P2's action, because a
- * player-team wipe would already have ended the battle. checkteamslost's
- * |= B_OUTCOME_WON (1) is idempotent against our value.
- *
- * NOTE: an earlier revision tried zeroing the enemy party's stored HP so
- * checkteamslost would see a 0-HP team - that broke forced-switch handling:
- * the fainted active mon's party entry was 0, the engine's forced switch
- * chose it again, and it instantly re-fainted, looping the switch/faint
- * chain forever. Never touch party HP for the forfeit. */
+/*
+ * Player 2 forfeits the battle cleanly via gBattleOutcome = B_OUTCOME_WON.
+ * Never zeroes gEnemyParty HP (which caused forced-switch faint loops).
+ */
 void P2Bridge_Forfeit(void)
 {
     if (!gP2StateBuffer.battleEnded)
@@ -434,6 +711,5 @@ void P2Bridge_Forfeit(void)
     }
 
     gBattleOutcome = B_OUTCOME_WON;
-
     sP2ForfeitPending = TRUE;
 }

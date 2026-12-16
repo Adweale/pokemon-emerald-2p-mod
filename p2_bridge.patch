@@ -1,0 +1,364 @@
+# =============================================================================
+# Pokemon Emerald 2P Mod — Unified Engine Hook Patch (Revamped)
+# Target repository: https://github.com/pret/pokeemerald
+#
+# Copy include/p2_bridge.h and src/p2_bridge.c into your pokeemerald tree, then
+# apply these hunks (or run `git apply --check p2_bridge.patch` on clean HEAD).
+# =============================================================================
+
+diff --git a/include/constants/battle_string_ids.h b/include/constants/battle_string_ids.h
+--- a/include/constants/battle_string_ids.h
++++ b/include/constants/battle_string_ids.h
+@@ -379,7 +379,8 @@
+ #define STRINGID_TRAINER2LOSETEXT           379
+ #define STRINGID_TRAINER2WINTEXT            380
++#define STRINGID_P2_FORFEITED               381
+ 
+-#define BATTLESTRINGS_COUNT                 381
++#define BATTLESTRINGS_COUNT                 382
+ 
+ // The below IDs are all indexes into battle message tables,
+ // used to determine which of a set of messages to print.
+
+diff --git a/include/battle_scripts.h b/include/battle_scripts.h
+--- a/include/battle_scripts.h
++++ b/include/battle_scripts.h
+@@ -261,6 +261,7 @@ extern const u8 BattleScript_TrainerSlideMsgRet[];
+ extern const u8 BattleScript_TrainerSlideMsgEnd2[];
+ extern const u8 BattleScript_LocalBattleLost[];
+ extern const u8 BattleScript_LocalTrainerBattleWon[];
++extern const u8 BattleScript_P2ForfeitWon[];
+ 
+ #endif // GUARD_BATTLE_SCRIPTS_H
+
+diff --git a/data/battle_scripts_1.s b/data/battle_scripts_1.s
+--- a/data/battle_scripts_1.s
++++ b/data/battle_scripts_1.s
+@@ -2110,6 +2110,11 @@ BattleScript_LocalBattleLostEnd:
+ 	end2
+ 
++BattleScript_P2ForfeitWon::
++	printstring STRINGID_P2_FORFEITED
++	waitmessage B_WAIT_TIME_LONG
++	goto BattleScript_LocalTrainerBattleWon
++
+ BattleScript_LocalTrainerBattleWon::
+ 	printstring STRINGID_PLAYERDEFEATEDTRAINER1
+ 	waitmessage B_WAIT_TIME_LONG
+
+diff --git a/src/battle_message.c b/src/battle_message.c
+--- a/src/battle_message.c
++++ b/src/battle_message.c
+@@ -25,6 +25,7 @@
+ #include "text.h"
+ #include "trainer_hill.h"
+ #include "window.h"
++#include "p2_bridge.h"
+ #include "constants/battle_dome.h"
+ #include "constants/battle_string_ids.h"
+ #include "constants/frontier_util.h"
+@@ -515,6 +516,7 @@ static const u8 sText_Trainer1WinText[];
+ static const u8 sText_Trainer2LoseText[];
+ static const u8 sText_Trainer2WinText[];
++static const u8 sText_P2Forfeited[];
+ 
+ const u8 * const gBattlesStringsTable[BATTLESTRINGS_COUNT - BATTLESTRINGS_TABLE_START] =
+ {
+@@ -895,6 +897,7 @@ const u8 * const gBattlesStringsTable[BATTLESTRINGS_COUNT - BATTLESTRINGS_TABLE_
+     [STRINGID_TRAINER2LOSETEXT - BATTLESTRINGS_TABLE_START] = sText_Trainer2LoseText,
+     [STRINGID_TRAINER2WINTEXT - BATTLESTRINGS_TABLE_START] = sText_Trainer2WinText,
++    [STRINGID_P2_FORFEITED - BATTLESTRINGS_TABLE_START] = sText_P2Forfeited,
+ };
+ 
+@@ -1345,6 +1348,7 @@ static const u8 sText_ForfeitedMatch[] = _("{B_PLAYER_NAME} forfeited the match!
+ static const u8 sText_P2Forfeited[] = _("Player 2 has forfeited\nthe battle!\p");
+ 
+@@ -2105,6 +2109,9 @@ void BattleStringExpandPlaceholdersToDisplayedString(const u8 *src)
+ {
+     BattleStringExpandPlaceholders(src, gDisplayedStringBattle);
++    if (gP2ModeEnabled)
++        P2Bridge_CaptureMessage();
+ }
+
+diff --git a/src/battle_main.c b/src/battle_main.c
+--- a/src/battle_main.c
++++ b/src/battle_main.c
+@@ -34,6 +34,7 @@
+ #include "main.h"
+ #include "m4a.h"
+ #include "overworld.h"
++#include "p2_bridge.h"
+ #include "palette.h"
+ #include "party_menu.h"
+@@ -3120,7 +3121,8 @@ static void HandleEndTurn_BattleWon(void)
+         else
+         {
+-            gBattlescriptCurrInstr = BattleScript_LocalTrainerBattleWon;
++            gBattlescriptCurrInstr = P2Bridge_IsForfeitPending()
++                ? BattleScript_P2ForfeitWon : BattleScript_LocalTrainerBattleWon;
+         }
+
+diff --git a/src/battle_script_commands.c b/src/battle_script_commands.c
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -32,6 +32,7 @@
+ #include "main.h"
+ #include "m4a.h"
+ #include "overworld.h"
++#include "p2_bridge.h"
+ #include "palette.h"
+ #include "party_menu.h"
+@@ -7745,6 +7746,24 @@ static void Cmd_useitemonopponent(void)
++    if (gP2ModeEnabled)
++    {
++        u8 benchSlot = P2Bridge_ConsumeItemTargetSlot();
++        if (benchSlot < PARTY_SIZE)
++        {
++            /* Apply item directly to the validated bench party member. */
++            PokemonUseItemEffects(&gEnemyParty[benchSlot], gLastUsedItem, benchSlot, 0, FALSE);
++            gBattlescriptCurrInstr += 1;
++            return;
++        }
++    }
+     /* Vanilla active-battler opponent item execution follows. */
+
+diff --git a/src/battle_controller_opponent.c b/src/battle_controller_opponent.c
+--- a/src/battle_controller_opponent.c
++++ b/src/battle_controller_opponent.c
+@@ -21,6 +21,7 @@
+ #include "main.h"
+ #include "m4a.h"
+ #include "palette.h"
++#include "p2_bridge.h"
+ #include "pokeball.h"
+ #include "pokemon.h"
+@@ -75,6 +76,12 @@ static void OpponentBufferRunCommand(void);
+ static void OpponentBufferExecCompleted(void);
+ static void SwitchIn_HandleSoundAndAnim(void);
+ 
++/* Rolling freshness tracker for gP2ActionBuffer.actionSeq (boots zeroed in EWRAM). */
++static EWRAM_DATA volatile u8 sP2ConsumedActionSeq = 0;
++static void OpponentP2WaitForAction(void);
++static void OpponentP2WaitForMove(void);
++static void OpponentP2WaitForSwitch(void);
++
+ void SetControllerToOpponent(void)
+ {
+     gBattlerControllerFuncs[gActiveBattler] = OpponentBufferRunCommand;
++    if (gBattleTypeFlags & BATTLE_TYPE_TRAINER)
++        P2Bridge_Init();
+ }
+@@ -640,6 +647,160 @@ static void OpponentHandleChooseAction(void)
++    if (gP2ModeEnabled && (gBattleTypeFlags & BATTLE_TYPE_TRAINER))
++    {
++        if (P2Bridge_IsForfeitPending())
++        {
++            BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_USE_MOVE, 0);
++            OpponentBufferExecCompleted();
++            return;
++        }
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2StateBuffer.forceSwitch = 0;
++        gP2WaitingForInput = 1;
++        gBattlerControllerFuncs[gActiveBattler] = OpponentP2WaitForAction;
++        return;
++    }
+     /* Vanilla OpponentHandleChooseAction follows... */
+ }
++
++static void OpponentP2WaitForAction(void)
++{
++    u8 seq;
++
++    if (gP2WaitingForInput != 0)
++        return;
++
++    seq = gP2ActionBuffer.actionSeq;
++    if (seq == sP2ConsumedActionSeq)
++    {
++        /* Stale or re-delivered action buffer: re-arm prompt instead of auto-playing. */
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2WaitingForInput = 1;
++        return;
++    }
++    sP2ConsumedActionSeq = seq;
++
++    switch (gP2ActionBuffer.actionType)
++    {
++        case P2_ACTION_SWITCH:
++        {
++            u8 slot = gP2ActionBuffer.actionIndex;
++            if (slot < PARTY_SIZE
++                && slot != gBattlerPartyIndexes[gActiveBattler]
++                && (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++                    || slot != gBattlerPartyIndexes[BATTLE_PARTNER(gActiveBattler)])
++                && GetMonData(&gEnemyParty[slot], MON_DATA_HP, NULL) > 0)
++            {
++                *(gBattleStruct->AI_monToSwitchIntoId + gActiveBattler) = slot;
++                BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_SWITCH, 0);
++                OpponentBufferExecCompleted();
++                return;
++            }
++            /* Invalid switch request -> re-arm prompt cleanly. */
++            P2Bridge_UpdateState(gActiveBattler);
++            gP2WaitingForInput = 1;
++            return;
++        }
++        case P2_ACTION_ITEM:
++            if (P2Bridge_UseItem(gActiveBattler,
++                                 gP2ActionBuffer.actionIndex,
++                                 gP2ActionBuffer.targetPartyIndex,
++                                 gP2ActionBuffer.itemId))
++            {
++                BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_USE_ITEM, 0);
++                OpponentBufferExecCompleted();
++                return;
++            }
++            /* Invalid/empty bag slot -> re-arm prompt cleanly. */
++            P2Bridge_UpdateState(gActiveBattler);
++            gP2WaitingForInput = 1;
++            return;
++        case P2_ACTION_FORFEIT:
++            P2Bridge_Forfeit();
++            BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_USE_MOVE, 0);
++            OpponentBufferExecCompleted();
++            return;
++        case P2_ACTION_MOVE:
++        default:
++            BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_USE_MOVE, 0);
++            OpponentBufferExecCompleted();
++            return;
++    }
++}
++
++static void OpponentP2WaitForMove(void)
++{
++    u8 seq;
++    u8 moveSlot;
++    u8 moveTarget;
++
++    if (gP2WaitingForInput != 0)
++        return;
++
++    seq = gP2ActionBuffer.actionSeq;
++    if (seq == sP2ConsumedActionSeq)
++    {
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2WaitingForInput = 1;
++        return;
++    }
++    sP2ConsumedActionSeq = seq;
++
++    moveSlot = gP2ActionBuffer.actionIndex;
++    if (moveSlot >= MAX_MON_MOVES || gBattleMons[gActiveBattler].moves[moveSlot] == MOVE_NONE)
++        moveSlot = 0;
++
++    if ((gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++        && gP2ActionBuffer.moveTarget < MAX_BATTLERS_COUNT
++        && !(gAbsentBattlerFlags & gBitTable[gP2ActionBuffer.moveTarget])
++        && GetBattlerSide(gP2ActionBuffer.moveTarget) == B_SIDE_PLAYER)
++    {
++        moveTarget = gP2ActionBuffer.moveTarget;
++    }
++    else
++    {
++        moveTarget = GetBattlerAtPosition(B_POSITION_PLAYER_LEFT);
++        if (gAbsentBattlerFlags & gBitTable[moveTarget])
++            moveTarget = GetBattlerAtPosition(B_POSITION_PLAYER_RIGHT);
++    }
++
++    BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_EXEC_SCRIPT,
++                                      moveSlot | (moveTarget << 8));
++    OpponentBufferExecCompleted();
++}
++
++static void OpponentP2WaitForSwitch(void)
++{
++    u8 seq;
++    u8 slot;
++
++    if (gP2WaitingForInput != 0)
++        return;
++
++    seq = gP2ActionBuffer.actionSeq;
++    if (seq == sP2ConsumedActionSeq || gP2ActionBuffer.actionType != P2_ACTION_SWITCH)
++    {
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2StateBuffer.forceSwitch = 1;
++        gP2WaitingForInput = 1;
++        return;
++    }
++    sP2ConsumedActionSeq = seq;
++
++    slot = gP2ActionBuffer.actionIndex;
++    if (slot >= PARTY_SIZE
++        || slot == gBattlerPartyIndexes[gActiveBattler]
++        || ((gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++            && slot == gBattlerPartyIndexes[BATTLE_PARTNER(gActiveBattler)])
++        || GetMonData(&gEnemyParty[slot], MON_DATA_HP, NULL) == 0)
++    {
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2StateBuffer.forceSwitch = 1;
++        gP2WaitingForInput = 1;
++        return;
++    }
++
++    gP2StateBuffer.forceSwitch = 0;
++    *(gBattleStruct->AI_monToSwitchIntoId + gActiveBattler) = slot;
++    gBattleStruct->monToSwitchIntoId[gActiveBattler] = slot;
++    BtlController_EmitChosenMonReturnValue(B_COMM_TO_ENGINE, slot, NULL);
++    OpponentBufferExecCompleted();
++}
+@@ -715,6 +876,17 @@ static void OpponentHandleChooseMove(void)
++    if (gP2ModeEnabled && (gBattleTypeFlags & BATTLE_TYPE_TRAINER))
++    {
++        if (P2Bridge_IsForfeitPending())
++        {
++            BtlController_EmitTwoReturnValues(B_COMM_TO_ENGINE, B_ACTION_EXEC_SCRIPT, 0);
++            OpponentBufferExecCompleted();
++            return;
++        }
++        P2Bridge_UpdateState(gActiveBattler);
++        gP2WaitingForInput = 1;
++        gBattlerControllerFuncs[gActiveBattler] = OpponentP2WaitForMove;
++        return;
++    }
+@@ -805,6 +977,32 @@ static void OpponentHandleChoosePokemon(void)
++    if (gP2ModeEnabled
++        && (gBattleTypeFlags & BATTLE_TYPE_TRAINER)
++        && *(gBattleStruct->AI_monToSwitchIntoId + gActiveBattler) == PARTY_SIZE)
++    {
++        /* Only prompt for forced switch if a healthy non-active replacement exists. */
++        u8 i;
++        u8 firstId = 0;
++        u8 lastId = PARTY_SIZE;
++        bool8 hasReplacement = FALSE;
++
++        if (gBattleTypeFlags & (BATTLE_TYPE_TWO_OPPONENTS | BATTLE_TYPE_TOWER_LINK_MULTI))
++        {
++            if (GetBattlerPosition(gActiveBattler) == B_POSITION_OPPONENT_LEFT)
++                lastId = PARTY_SIZE / 2;
++            else
++                firstId = PARTY_SIZE / 2;
++        }
++        for (i = firstId; i < lastId; i++)
++        {
++            if (i != gBattlerPartyIndexes[gActiveBattler]
++                && (!(gBattleTypeFlags & BATTLE_TYPE_DOUBLE)
++                    || i != gBattlerPartyIndexes[BATTLE_PARTNER(gActiveBattler)])
++                && GetMonData(&gEnemyParty[i], MON_DATA_SPECIES, NULL) != SPECIES_NONE
++                && GetMonData(&gEnemyParty[i], MON_DATA_HP, NULL) > 0)
++            {
++                hasReplacement = TRUE;
++                break;
++            }
++        }
++        if (hasReplacement)
++        {
++            P2Bridge_UpdateState(gActiveBattler);
++            gP2StateBuffer.forceSwitch = 1;
++            gP2WaitingForInput = 1;
++            gBattlerControllerFuncs[gActiveBattler] = OpponentP2WaitForSwitch;
++            return;
++        }
++    }

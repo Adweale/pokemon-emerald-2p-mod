@@ -845,3 +845,42 @@ answer (same move slot - which is exactly what the player intended).
 Cache buster v=24 -> v=25. Browser+server changes (no ROM rebuild). Trees
 synced + hash-verified.
 =============================================================================
+
+
+=============================================================================
+PATCH ROUND 12 (REVAMP) - FULL C SYNC, REAL DOUBLES TARGET EXPORT & HARDENING
+=============================================================================
+1. C BRIDGE RECONSTRUCTION (include/p2_bridge.h + src/p2_bridge.c + p2_bridge.patch):
+   - Reconstructed full 624-byte P2BattleState with explicit compiler-safe padding
+     (matching both agbcc `make` and arm-none-eabi-gcc `make modern`):
+       o+0..259   : active mon1 + doubles mon2 blocks + status strings + bag + flags
+       o+260..619 : partyData[6] (6 x 60-byte P2PartyMember with explicit pad[2])
+       o+620      : u8 lastMoveAttacker (real gBattlerAttacker 0..3 or 0xFF)
+       o+621      : u8 lastMoveTarget   (real gBattlerTarget   0..3 or 0xFF)
+       o+622..623 : u8 pad622[2] -> 624 bytes total
+   - Exported unified engine hook diff in p2_bridge.patch (including actionSeq
+     freshness check in OpponentP2WaitForMove as well as WaitForAction/WaitForSwitch).
+   - Fixed player-name-agnostic battleEnded latch using gBattleOutcome + outcome
+     markers instead of hardcoding "Player".
+   - Default gP2ActionBuffer moved 0x0203D1D8 -> 0x0203D1DC (+4 bytes).
+
+2. LUA BRIDGE (tools/p2_bridge/mgba_bridge.lua):
+   - Added explicit pollRequested flag so browser reconnects while waiting==0
+     always emit a fresh state snapshot on the very next frame.
+   - Reads and serializes lastMoveAttacker (o+620) and lastMoveTarget (o+621).
+   - Wraps actionSeqCounter across 1..255 (never 0); resets lineBuffer on drop.
+
+3. RELAY SERVERS (tools/p2_bridge/server/server.js & server.py):
+   - Strict public/ directory path confinement and safe URL decoding (400/403).
+   - 64 KB byte-safe NDJSON framing (fixes 512-byte fragmented-state wipe).
+   - Replaces stale half-open mGBA TCP sockets cleanly on reconnect.
+   - Upgraded server.py to 100% protocol parity with server.js.
+
+4. BROWSER CLIENT & LAUNCHERS (app.js, index.html v=26, run_p2_mod.*):
+   - Watchdog cancels ONLY on actionApplied ACK or fresh non-replayed state.
+   - Offline clicks never lock controls; forced-switch watchdog re-arms party drawer.
+   - Fixed battleEnded 1->0 integer edge check and msgSequenceId reset recovery.
+   - Doubles log prefers ROM-exported lastMoveTarget with mirror-match-safe fallback.
+   - Fixed run_p2_mod.sh (--script flag, Python fallback, server wait); removed stray
+     `Scripting` file.
+=============================================================================
